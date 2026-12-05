@@ -1,0 +1,6 @@
+{
+  "name": "Tone",
+  "description": "Minimal true OLED offline music player with local file and folder import, embedded metadata and lyrics, 5-band equalizer, and Liquid Glass navigation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
