@@ -1,5 +1,6 @@
 name: Build Unsigned IPA
 on:
+  push:
   workflow_dispatch:
 
 jobs:
@@ -13,20 +14,22 @@ jobs:
           node-version: 20
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
 
-      - name: Generate iOS project
-        run: npx expo prebuild --platform ios --no-install
+      - name: Build web app
+        run: npm run build
 
-      - name: Install CocoaPods
-        run: cd ios && pod install
+      - name: Wrap as iOS app with Capacitor
+        run: |
+          npm install @capacitor/core @capacitor/cli @capacitor/ios --legacy-peer-deps
+          npx cap init "Resonance" "com.cheessyfries.resonance" --web-dir dist
+          npx cap add ios
+          npx cap sync ios
 
       - name: Build unsigned app
         run: |
-          WORKSPACE=$(find ios -name "*.xcworkspace" -maxdepth 1 | head -n 1)
-          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          xcodebuild -workspace "$WORKSPACE" \
-            -scheme "$SCHEME" \
+          xcodebuild -project ios/App/App.xcodeproj \
+            -scheme App \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
@@ -37,11 +40,11 @@ jobs:
       - name: Package IPA
         run: |
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/*.app Payload/
-          zip -r App.ipa Payload
+          cp -r build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -r Resonance.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: MyApp-IPA
-          path: App.ipa
+          name: Resonance-IPA
+          path: Resonance.ipa
