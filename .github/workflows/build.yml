@@ -21,7 +21,7 @@ jobs:
 
       - name: Wrap as iOS app with Capacitor
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/ios --legacy-peer-deps
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6 --legacy-peer-deps
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.cheessyfries.resonance",
@@ -34,7 +34,7 @@ jobs:
 
       - name: Build unsigned app
         run: |
-          xcodebuild -project ios/App/App.xcodeproj \
+          xcodebuild -workspace ios/App/App.xcworkspace \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
