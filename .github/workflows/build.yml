@@ -22,7 +22,13 @@ jobs:
       - name: Wrap as iOS app with Capacitor
         run: |
           npm install @capacitor/core @capacitor/cli @capacitor/ios --legacy-peer-deps
-          npx cap init "Resonance" "com.cheessyfries.resonance" --web-dir dist
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.cheessyfries.resonance",
+            "appName": "Resonance",
+            "webDir": "dist"
+          }
+          EOF
           npx cap add ios
           npx cap sync ios
 
