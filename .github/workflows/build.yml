@@ -26,7 +26,12 @@ jobs:
           {
             "appId": "com.cheessyfries.resonance",
             "appName": "Resonance",
-            "webDir": "dist"
+            "webDir": "dist",
+            "plugins": {
+              "CapacitorHttp": {
+                "enabled": true
+              }
+            }
           }
           EOF
           npx cap add ios
