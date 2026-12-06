@@ -166,6 +166,35 @@ async function fetchJsonResponse<T>(
     : undefined;
 
   try {
+    const capHttp = (window as any).Capacitor?.Plugins?.CapacitorHttp;
+    if (capHttp && (window as any).Capacitor?.isNativePlatform?.()) {
+      const capRes = await capHttp.get({
+        url,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+          'Accept': 'application/json, text/plain, */*'
+        },
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      });
+      const rawText = typeof capRes.data === 'string' ? capRes.data : JSON.stringify(capRes.data ?? '');
+      let data: T | null = null;
+      if (capRes.data && typeof capRes.data === 'object') {
+        data = capRes.data as T;
+      } else {
+        try {
+          data = rawText ? (JSON.parse(rawText) as T) : null;
+        } catch {
+          data = null;
+        }
+      }
+      return {
+        status: capRes.status,
+        ok: capRes.status >= 200 && capRes.status < 300,
+        data,
+        rawText,
+      };
+    }
     const response = await fetch(url, {
       cache: options.forceRefresh ? 'no-cache' : 'default',
       signal: controller?.signal,
