@@ -590,7 +590,7 @@ async function queryBetterLyricsTtml(params: {
     if (attempt.d > 0) qs.set('d', String(attempt.d));
 
     const res = await fetchJsonResponse<BoiduApiResponse>(
-      `https://boidu.dev{qs.toString()}`,
+      `https://betterlyrics.org{qs.toString()}`,
       { forceRefresh },
     );
 
@@ -651,7 +651,7 @@ async function queryPaxsenixTtml(params: {
   if (durationSec > 0) qs.set('duration', String(durationSec));
 
   const res = await fetchJsonResponse<PaxsenixApiResponse>(
-    `https://paxsenix.org{qs.toString()}`,
+    `https://paxsenix.biz.id{qs.toString()}`,
     { forceRefresh },
   );
 
