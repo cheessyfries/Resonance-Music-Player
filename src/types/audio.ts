@@ -1,12 +1,16 @@
 export type TabId = 'library' | 'favorites' | 'playing' | 'settings';
 
 export interface LyricWordSpan {
+  startTime: number; // seconds
+  endTime?: number; // seconds
   timeMs: number;
   endMs?: number;
   text: string;
 }
 
 export interface LyricLine {
+  startTime: number; // seconds
+  endTime?: number; // seconds
   timeMs: number;
   endMs?: number;
   text: string;
@@ -24,15 +28,16 @@ export interface Track {
   album: string;
   trackNumber?: number;
   duration: number; // seconds
-  format: string; // e.g., 'FLAC', 'MP3', 'M4A', 'WAV', 'AIFF', 'OGG', 'OPUS'
+  format: string; // e.g., 'FLAC', 'MP3', 'M4A', 'WAV', 'AIFF', 'OGG', 'OPUS', 'STREAM'
   bitrateKbps: number;
   sampleRate?: number;
   bitDepth?: number;
   fileSize: number;
-  artworkUrl?: string; // ObjectURL hydrated from artworkBlob in IndexedDB
+  artworkUrl?: string; // ObjectURL hydrated from artworkBlob in IndexedDB or remote module URL
   lyricsRaw?: string;
   syncedLyrics?: LyricLine[];
   lyricsSource?: 'embedded' | 'lrc' | 'ttml' | 'manual';
+  lyricsOffsetMs?: number;
   isFavorite: boolean;
   addedAt: number;
   lastPlayedAt?: number;

@@ -24,6 +24,7 @@ import {
   type Track,
 } from '../types/audio';
 import { formatTime } from '../utils/audioMetadata';
+import type { OnlineTtmlCandidate } from '../utils/onlineLyrics';
 import { Artwork } from './Artwork';
 import { LyricsView } from './LyricsView';
 
@@ -41,6 +42,12 @@ interface NowPlayingViewProps {
   playbackError: string | null;
   airPlayAvailable: boolean;
   isAirPlayActive: boolean;
+  isSearchingOnlineLyrics: boolean;
+  loadingOnlineFile: string | null;
+  onlineMatches: OnlineTtmlCandidate[];
+  activeOnlineFile?: string;
+  onlineErrorLogs: string[];
+  onlineLyricsMessage: string | null;
   getPlaybackSnapshot: () => { time: number; seeking: boolean };
   onTogglePlay: () => void;
   onNext: () => void;
@@ -58,6 +65,11 @@ interface NowPlayingViewProps {
     syncedLyrics: LyricLine[] | undefined,
     source: 'lrc' | 'ttml' | 'manual',
   ) => void;
+  onSearchOnlineLyrics: (customQuery?: string) => void;
+  onSelectOnlineMatch: (candidate: OnlineTtmlCandidate) => void;
+  onClearOnlineErrorLogs: () => void;
+  onDismissOnlineLyricsMessage: () => void;
+  onChangeLyricsOffset: (offsetMs: number) => void;
   backLabel?: string;
   onBack: () => void;
 }
@@ -76,6 +88,12 @@ export function NowPlayingView({
   playbackError,
   airPlayAvailable,
   isAirPlayActive,
+  isSearchingOnlineLyrics,
+  loadingOnlineFile,
+  onlineMatches,
+  activeOnlineFile,
+  onlineErrorLogs,
+  onlineLyricsMessage,
   getPlaybackSnapshot,
   onTogglePlay,
   onNext,
@@ -88,6 +106,11 @@ export function NowPlayingView({
   onToggleEqEnabled,
   onOpenAirPlay,
   onSaveLyrics,
+  onSearchOnlineLyrics,
+  onSelectOnlineMatch,
+  onClearOnlineErrorLogs,
+  onDismissOnlineLyricsMessage,
+  onChangeLyricsOffset,
   backLabel,
   onBack,
 }: NowPlayingViewProps) {
@@ -137,7 +160,7 @@ export function NowPlayingView({
 
   if (!track) {
     return (
-      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-16 pb-32 flex flex-col items-center justify-center text-center min-h-[70vh]">
+      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-safe-empty pb-safe-page flex flex-col items-center justify-center text-center min-h-[70vh]">
         <div className="w-20 h-20 rounded-3xl border border-white/[0.14] flex items-center justify-center mb-6">
           <Disc3 size={30} strokeWidth={1.25} className="text-white/35" />
         </div>
@@ -162,8 +185,8 @@ export function NowPlayingView({
 
   return (
     <>
-      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-6 pb-32">
-        <div className="flex items-center justify-between border-b border-white/[0.12] pb-3 mb-6">
+      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pb-safe-page">
+        <div className="pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+0.5rem))] flex items-center justify-between border-b border-white/[0.12] pb-3 mb-6">
           <button
             type="button"
             onClick={onBack}
@@ -444,7 +467,7 @@ export function NowPlayingView({
               exit={{ opacity: 0, y: 32 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full sm:max-w-lg min-h-[48vh] max-h-[58vh] bg-black border-t sm:border border-white/[0.18] rounded-t-3xl sm:rounded-3xl flex flex-col justify-between overflow-y-auto px-5 pt-2.5 pb-6"
+              className="w-full sm:max-w-lg min-h-[48vh] max-h-[62vh] bg-black border-t sm:border border-white/[0.18] rounded-t-3xl sm:rounded-3xl flex flex-col justify-between overflow-y-auto px-5 pt-2.5 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]"
             >
               <div>
                 {/* Sheet Handle (mobile) */}
@@ -543,10 +566,21 @@ export function NowPlayingView({
             currentTime={currentTime}
             lyricsOffsetMs={lyricsOffsetMs}
             wordSyncEnabled={wordSyncEnabled}
+            isSearchingOnline={isSearchingOnlineLyrics}
+            loadingOnlineFile={loadingOnlineFile}
+            onlineMatches={onlineMatches}
+            activeOnlineFile={activeOnlineFile}
+            onlineErrorLogs={onlineErrorLogs}
+            onlineMessage={onlineLyricsMessage}
             getPlaybackSnapshot={getPlaybackSnapshot}
             onTogglePlay={onTogglePlay}
             onSeek={onSeek}
             onSaveLyrics={onSaveLyrics}
+            onSearchOnline={onSearchOnlineLyrics}
+            onSelectOnlineMatch={onSelectOnlineMatch}
+            onClearOnlineErrorLogs={onClearOnlineErrorLogs}
+            onDismissOnlineMessage={onDismissOnlineLyricsMessage}
+            onChangeLyricsOffset={onChangeLyricsOffset}
             onClose={() => setIsLyricsOpen(false)}
           />
         )}

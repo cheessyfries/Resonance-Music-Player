@@ -23,8 +23,8 @@ export function FavoritesView({
   const favQueue = favorites.map((t) => t.id);
 
   return (
-    <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-6 pb-32">
-      <header className="flex items-center justify-between gap-4 pb-4 border-b border-white/[0.12]">
+    <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pb-safe-page">
+      <header className="pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+0.5rem))] flex items-center justify-between gap-4 pb-4 border-b border-white/[0.12]">
         <div className="flex items-baseline gap-3">
           <h1 className="text-2xl font-semibold tracking-tight text-white">Favorites</h1>
           <span className="font-mono tabular-nums text-xs text-white/45">

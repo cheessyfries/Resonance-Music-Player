@@ -1,10 +1,12 @@
-import type { EqBandGains, StoredTrackRecord, Track } from '../types/audio';
+import type { EqBandGains, LyricLine, StoredTrackRecord, Track } from '../types/audio';
 import { detectAndParseLyrics, isTtmlText, resolveAudioMimeType } from './audioMetadata';
 
 const DB_NAME = 'tone_offline_audio_db';
-const DB_VERSION = 1;
+const DB_VERSION = 3;
 const TRACKS_STORE = 'tracks';
 const BLOBS_STORE = 'audioBlobs';
+const ONLINE_CACHE_STORE = 'onlineCache';
+const LYRICS_CACHE_STORE = 'lyricsCache';
 
 function toStorageError(err: unknown, fallbackMessage: string): Error {
   if (err instanceof Error) return err;
@@ -36,6 +38,12 @@ function openDatabase(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(BLOBS_STORE)) {
           db.createObjectStore(BLOBS_STORE);
         }
+        if (!db.objectStoreNames.contains(ONLINE_CACHE_STORE)) {
+          db.createObjectStore(ONLINE_CACHE_STORE);
+        }
+        if (!db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          db.createObjectStore(LYRICS_CACHE_STORE);
+        }
       } catch (err) {
         reject(toStorageError(err, 'Failed to initialize offline stores.'));
       }
@@ -63,11 +71,50 @@ export function hydrateTrack(record: StoredTrackRecord): Track {
   let syncedLyrics = rest.syncedLyrics;
   let lyricsRaw = rest.lyricsRaw;
   if (lyricsRaw && isTtmlText(lyricsRaw)) {
-    const reparsed = detectAndParseLyrics(lyricsRaw);
+    const reparsed = detectAndParseLyrics(lyricsRaw, rest.duration);
     if (reparsed.syncedLyrics && reparsed.syncedLyrics.length > 0) {
       syncedLyrics = reparsed.syncedLyrics;
       lyricsRaw = reparsed.lyricsRaw ?? lyricsRaw;
     }
+  } else if (syncedLyrics && syncedLyrics.length > 0) {
+    syncedLyrics = syncedLyrics.map((line, idx, arr) => {
+      const startTime =
+        typeof line.startTime === 'number' && Number.isFinite(line.startTime)
+          ? line.startTime
+          : line.timeMs / 1000;
+      const nextLine = arr[idx + 1];
+      const nextStartTime = nextLine
+        ? typeof nextLine.startTime === 'number' && Number.isFinite(nextLine.startTime)
+          ? nextLine.startTime
+          : nextLine.timeMs / 1000
+        : undefined;
+      const endTime =
+        typeof line.endTime === 'number' && Number.isFinite(line.endTime)
+          ? line.endTime
+          : line.endMs !== undefined
+            ? line.endMs / 1000
+            : nextStartTime !== undefined && nextStartTime > startTime
+              ? nextStartTime
+              : undefined;
+      return {
+        ...line,
+        startTime,
+        endTime,
+        words: line.words?.map((w) => ({
+          ...w,
+          startTime:
+            typeof w.startTime === 'number' && Number.isFinite(w.startTime)
+              ? w.startTime
+              : w.timeMs / 1000,
+          endTime:
+            typeof w.endTime === 'number' && Number.isFinite(w.endTime)
+              ? w.endTime
+              : w.endMs !== undefined
+                ? w.endMs / 1000
+                : undefined,
+        })),
+      };
+    });
   }
 
   return {
@@ -218,6 +265,286 @@ export async function clearAllStoredTracks(): Promise<void> {
       reject(toStorageError(err, 'Failed to clear offline library.'));
     }
   });
+}
+
+export async function getOnlineCacheValue<T>(key: string): Promise<T | undefined> {
+  try {
+    const db = await openDatabase();
+    return await new Promise((resolve) => {
+      try {
+        if (!db.objectStoreNames.contains(ONLINE_CACHE_STORE)) {
+          resolve(undefined);
+          return;
+        }
+        const tx = db.transaction(ONLINE_CACHE_STORE, 'readonly');
+        const req = tx.objectStore(ONLINE_CACHE_STORE).get(key);
+        req.onsuccess = () => resolve(req.result as T | undefined);
+        req.onerror = () => resolve(undefined);
+        tx.onabort = () => resolve(undefined);
+      } catch {
+        resolve(undefined);
+      }
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export async function setOnlineCacheValue<T>(key: string, value: T): Promise<void> {
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      try {
+        if (!db.objectStoreNames.contains(ONLINE_CACHE_STORE)) {
+          resolve();
+          return;
+        }
+        const tx = db.transaction(ONLINE_CACHE_STORE, 'readwrite');
+        tx.objectStore(ONLINE_CACHE_STORE).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // Ignore cache persistence failures when storage is unavailable
+  }
+}
+
+export interface PersistentLyricsRecord {
+  key: string;
+  title: string;
+  artist: string;
+  duration: number;
+  lyricsRaw: string;
+  lyricsSource: 'ttml' | 'lrc' | 'manual' | 'embedded';
+  lyricsOffsetMs?: number;
+  syncedLyrics?: LyricLine[];
+  rawLyricFile?: string;
+  updatedAt: number;
+}
+
+export function buildNormalizedLyricsKey(
+  title: string,
+  artist: string,
+  duration?: number,
+): string {
+  const t = (title || '').toLowerCase().trim();
+  const a = (artist || '').toLowerCase().trim();
+  const d = Math.round(
+    typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : 0,
+  );
+  return `${t}_${a}_${d}`;
+}
+
+async function readFromObjectStore<T>(storeName: string, key: string): Promise<T | undefined> {
+  try {
+    const db = await openDatabase();
+    if (!db.objectStoreNames.contains(storeName)) return undefined;
+    return await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result as T | undefined);
+        req.onerror = () => resolve(undefined);
+        tx.onabort = () => resolve(undefined);
+      } catch {
+        resolve(undefined);
+      }
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export async function getPersistentLyrics(
+  title: string,
+  artist: string,
+  duration?: number,
+): Promise<PersistentLyricsRecord | undefined> {
+  const d = Math.round(
+    typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : 0,
+  );
+  const primaryKey = buildNormalizedLyricsKey(title, artist, d);
+
+  // 1. Check primary key in dedicated LYRICS_CACHE_STORE
+  let record = await readFromObjectStore<PersistentLyricsRecord>(LYRICS_CACHE_STORE, primaryKey);
+  if (record?.lyricsRaw) return record;
+
+  // 2. Resilient check with +/- 1-2 second duration drift
+  if (d > 0) {
+    for (const altD of [d - 1, d + 1, d - 2, d + 2]) {
+      if (altD > 0) {
+        const altKey = buildNormalizedLyricsKey(title, artist, altD);
+        record = await readFromObjectStore<PersistentLyricsRecord>(LYRICS_CACHE_STORE, altKey);
+        if (record?.lyricsRaw) return record;
+      }
+    }
+  }
+
+  // 3. Check fallback zero-duration key
+  const zeroKey = buildNormalizedLyricsKey(title, artist, 0);
+  record = await readFromObjectStore<PersistentLyricsRecord>(LYRICS_CACHE_STORE, zeroKey);
+  if (record?.lyricsRaw) return record;
+
+  // 4. Fallback: check ONLINE_CACHE_STORE
+  const onlineRecord = await readFromObjectStore<{
+    lyricsText?: string;
+    lyricsFormat?: string;
+    rawLyricFile?: string;
+    lyricsOffsetMs?: number;
+  }>(ONLINE_CACHE_STORE, primaryKey);
+  if (onlineRecord?.lyricsText) {
+    const parsed = detectAndParseLyrics(onlineRecord.lyricsText, d);
+    return {
+      key: primaryKey,
+      title: title.trim(),
+      artist: artist.trim(),
+      duration: d,
+      lyricsRaw: onlineRecord.lyricsText,
+      lyricsSource: (onlineRecord.lyricsFormat === 'lrc' ? 'lrc' : 'ttml') as 'lrc' | 'ttml',
+      syncedLyrics: parsed.syncedLyrics,
+      rawLyricFile: onlineRecord.rawLyricFile,
+      lyricsOffsetMs: onlineRecord.lyricsOffsetMs,
+      updatedAt: Date.now(),
+    };
+  }
+
+  return undefined;
+}
+
+export async function savePersistentLyrics(params: {
+  title: string;
+  artist: string;
+  duration?: number;
+  lyricsRaw: string;
+  lyricsSource: 'ttml' | 'lrc' | 'manual' | 'embedded';
+  lyricsOffsetMs?: number;
+  syncedLyrics?: LyricLine[];
+  rawLyricFile?: string;
+}): Promise<void> {
+  const trimmed = params.lyricsRaw.trim();
+  const d = Math.round(
+    typeof params.duration === 'number' && Number.isFinite(params.duration) && params.duration > 0
+      ? params.duration
+      : 0,
+  );
+  const key = buildNormalizedLyricsKey(params.title, params.artist, d);
+
+  if (!trimmed) {
+    await deletePersistentLyrics(params.title, params.artist, d);
+    return;
+  }
+
+  let synced = params.syncedLyrics;
+  if (!synced || synced.length === 0) {
+    const parsed = detectAndParseLyrics(params.lyricsRaw, d);
+    synced = parsed.syncedLyrics;
+  }
+
+  const record: PersistentLyricsRecord = {
+    key,
+    title: params.title.trim(),
+    artist: params.artist.trim(),
+    duration: d,
+    lyricsRaw: params.lyricsRaw,
+    lyricsSource: params.lyricsSource,
+    lyricsOffsetMs: params.lyricsOffsetMs,
+    syncedLyrics: synced,
+    rawLyricFile: params.rawLyricFile,
+    updatedAt: Date.now(),
+  };
+
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      try {
+        const stores = [ONLINE_CACHE_STORE];
+        if (db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          stores.push(LYRICS_CACHE_STORE);
+        }
+        const tx = db.transaction(stores, 'readwrite');
+        if (db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          tx.objectStore(LYRICS_CACHE_STORE).put(record, key);
+        }
+        tx.objectStore(ONLINE_CACHE_STORE).put(
+          {
+            rawLyricFile: params.rawLyricFile || key,
+            lyricsText: params.lyricsRaw,
+            lyricsFormat: params.lyricsSource === 'lrc' ? 'lrc' : 'ttml',
+            duration: d,
+            lyricsOffsetMs: params.lyricsOffsetMs,
+            fetchedAt: Date.now(),
+          },
+          key,
+        );
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // Ignore storage failure
+  }
+}
+
+export async function deletePersistentLyrics(
+  title: string,
+  artist: string,
+  duration?: number,
+): Promise<void> {
+  const d = Math.round(
+    typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : 0,
+  );
+  const key = buildNormalizedLyricsKey(title, artist, d);
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      try {
+        const stores = [ONLINE_CACHE_STORE];
+        if (db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          stores.push(LYRICS_CACHE_STORE);
+        }
+        const tx = db.transaction(stores, 'readwrite');
+        if (db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          tx.objectStore(LYRICS_CACHE_STORE).delete(key);
+        }
+        tx.objectStore(ONLINE_CACHE_STORE).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function updatePersistentLyricsOffset(
+  title: string,
+  artist: string,
+  duration: number | undefined,
+  lyricsOffsetMs: number,
+): Promise<void> {
+  const existing = await getPersistentLyrics(title, artist, duration);
+  if (existing?.lyricsRaw) {
+    await savePersistentLyrics({
+      title: existing.title,
+      artist: existing.artist,
+      duration: existing.duration,
+      lyricsRaw: existing.lyricsRaw,
+      lyricsSource: existing.lyricsSource,
+      lyricsOffsetMs,
+      syncedLyrics: existing.syncedLyrics,
+      rawLyricFile: existing.rawLyricFile,
+    });
+  }
 }
 
 export interface PlayerPreferences {

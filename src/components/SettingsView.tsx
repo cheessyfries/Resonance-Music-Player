@@ -41,8 +41,8 @@ export function SettingsView({
   const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
 
   return (
-    <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 pt-6 pb-32">
-      <header className="pb-4 border-b border-white/[0.12]">
+    <div className="w-full max-w-3xl mx-auto px-4 sm:px-8 pb-safe-page">
+      <header className="pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+0.5rem))] pb-4 border-b border-white/[0.12]">
         <h1 className="text-2xl font-semibold tracking-tight text-white">Settings</h1>
       </header>
 
@@ -175,19 +175,21 @@ export function SettingsView({
             )}
             <button
               type="button"
-              onClick={() => onChangeLyricsOffset(Math.max(-1000, lyricsOffsetMs - 50))}
-              aria-label="Delay lyrics by 50ms"
+              onClick={() => onChangeLyricsOffset(Math.max(-10000, lyricsOffsetMs - 100))}
+              aria-label="Delay lyrics by 0.1s"
               className="min-w-[40px] min-h-[40px] rounded-full border border-white/20 flex items-center justify-center text-white/80 hover:text-white hover:border-white/60 transition-colors"
             >
               <Minus size={14} />
             </button>
             <span className="w-20 text-center font-mono tabular-nums text-xs text-white">
-              {lyricsOffsetMs > 0 ? `+${lyricsOffsetMs} ms` : `${lyricsOffsetMs} ms`}
+              {lyricsOffsetMs === 0
+                ? '0.0s'
+                : `${lyricsOffsetMs > 0 ? '+' : ''}${(lyricsOffsetMs / 1000).toFixed(1)}s`}
             </span>
             <button
               type="button"
-              onClick={() => onChangeLyricsOffset(Math.min(1000, lyricsOffsetMs + 50))}
-              aria-label="Advance lyrics by 50ms"
+              onClick={() => onChangeLyricsOffset(Math.min(10000, lyricsOffsetMs + 100))}
+              aria-label="Advance lyrics by 0.1s"
               className="min-w-[40px] min-h-[40px] rounded-full border border-white/20 flex items-center justify-center text-white/80 hover:text-white hover:border-white/60 transition-colors"
             >
               <Plus size={14} />

@@ -21,6 +21,18 @@
   font-family: var(--font-mono);
 }
 
+.pt-safe-page {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 1.5rem);
+}
+
+.pt-safe-empty {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 4rem);
+}
+
+.pb-safe-page {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 8rem);
+}
+
 /* Minimal OLED scrollbars */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

@@ -1,5 +1,5 @@
 import { AnimatePresence } from 'motion/react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FavoritesView } from './components/FavoritesView';
 import { type AlbumOrigin, LibraryView } from './components/LibraryView';
 import { LiquidGlassNav } from './components/LiquidGlassNav';
@@ -15,13 +15,23 @@ import {
   parseAudioFile,
 } from './utils/audioMetadata';
 import {
+  fetchAndParseAmllTtml,
+  loadCachedOfflineTrackTtml,
+  type OnlineTtmlCandidate,
+  searchOnlineTtmlMatches,
+} from './utils/onlineLyrics';
+import {
   clearAllStoredTracks,
+  deletePersistentLyrics,
   deleteTrackFromDevice,
   getAllStoredTracks,
+  getPersistentLyrics,
   getTrackAudioBlob,
   loadPreferences,
+  savePersistentLyrics,
   savePreferences,
   saveTrackToDevice,
+  updatePersistentLyricsOffset,
   updateTrackRecord,
 } from './utils/storage';
 
@@ -120,6 +130,22 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const autoLyricsAttemptedRef = useRef<Set<string>>(new Set());
+  const [searchingLyricsTrackId, setSearchingLyricsTrackId] = useState<string | null>(null);
+  const [loadingOnlineFile, setLoadingOnlineFile] = useState<string | null>(null);
+  const [onlineMatchesByTrack, setOnlineMatchesByTrack] = useState<
+    Record<string, OnlineTtmlCandidate[]>
+  >({});
+  const [activeOnlineFileByTrack, setActiveOnlineFileByTrack] = useState<Record<string, string>>(
+    {},
+  );
+  const [onlineErrorLogsByTrack, setOnlineErrorLogsByTrack] = useState<Record<string, string[]>>(
+    {},
+  );
+  const [onlineLyricsStatus, setOnlineLyricsStatus] = useState<{
+    trackId: string;
+    message: string;
+  } | null>(null);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -132,6 +158,17 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const RESCAN_KEY = 'tone_lyrics_rescan_v2';
+
+    // Purge legacy add-on or module keys from localStorage
+    try {
+      localStorage.removeItem('tone_addon_sources_v1');
+      localStorage.removeItem('tone_modules_v1');
+      localStorage.removeItem('tone_active_module_id');
+      localStorage.removeItem('tone_modules_autofallback_v1');
+      localStorage.removeItem('tone_module_repos_v1');
+    } catch {
+      // Ignore storage errors
+    }
 
     const backfillStoredEmbeddedLyrics = async (stored: Track[]) => {
       let scannedSet = new Set<string>();
@@ -199,10 +236,36 @@ export default function App() {
     void (async () => {
       try {
         const stored = await getAllStoredTracks();
+        if (!active) return;
+
+        // Auto-load permanently saved lyrics from IndexedDB for any stored tracks missing lyrics
+        const hydratedStored = await Promise.all(
+          stored.map(async (track) => {
+            if (track.lyricsRaw) return track;
+            const cached = await getPersistentLyrics(track.title, track.artist, track.duration);
+            if (cached?.lyricsRaw) {
+              void updateTrackRecord(track.id, {
+                lyricsRaw: cached.lyricsRaw,
+                syncedLyrics: cached.syncedLyrics,
+                lyricsSource: cached.lyricsSource,
+                lyricsOffsetMs: cached.lyricsOffsetMs,
+              }).catch(() => {});
+              return {
+                ...track,
+                lyricsRaw: cached.lyricsRaw,
+                syncedLyrics: cached.syncedLyrics,
+                lyricsSource: cached.lyricsSource,
+                lyricsOffsetMs: cached.lyricsOffsetMs,
+              };
+            }
+            return track;
+          }),
+        );
+
         if (active) {
-          setTracks(stored);
+          setTracks(hydratedStored);
           setIsLoaded(true);
-          void backfillStoredEmbeddedLyrics(stored);
+          void backfillStoredEmbeddedLyrics(hydratedStored);
         }
       } catch {
         if (active) setIsLoaded(true);
@@ -231,8 +294,13 @@ export default function App() {
     [],
   );
 
+  const allTracks = tracks;
+
   const tracksRef = useRef<Track[]>(tracks);
   tracksRef.current = tracks;
+
+  const allTracksRef = useRef<Track[]>(tracks);
+  allTracksRef.current = tracks;
 
   const handleTrackPlayed = useCallback((trackId: string) => {
     const now = Date.now();
@@ -243,15 +311,14 @@ export default function App() {
           : t,
       ),
     );
-    const existing = tracksRef.current.find((t) => t.id === trackId);
     void updateTrackRecord(trackId, {
       lastPlayedAt: now,
-      playCount: (existing?.playCount || 0) + 1,
+      playCount: (tracksRef.current.find((t) => t.id === trackId)?.playCount || 0) + 1,
     }).catch(() => {});
   }, []);
 
   const engine = useAudioEngine({
-    tracks,
+    tracks: allTracks,
     initialTrackId: initialPrefsRef.current.lastTrackId,
     initialShuffle: initialPrefsRef.current.shuffle,
     initialEqEnabled: initialPrefsRef.current.eqEnabled,
@@ -301,17 +368,31 @@ export default function App() {
       try {
         const meta = await parseAudioFile(file);
         const sidecar = sidecarByBase.get(getBaseName(file.name));
-        const sidecarParsed = sidecar ? detectAndParseLyrics(sidecar.text) : undefined;
+        const sidecarParsed = sidecar
+          ? detectAndParseLyrics(sidecar.text, meta.duration)
+          : undefined;
 
-        const lyricsRaw = sidecarParsed?.lyricsRaw ?? meta.lyricsRaw;
-        const syncedLyrics = sidecarParsed?.syncedLyrics ?? meta.syncedLyrics;
-        const lyricsSource = sidecarParsed
+        let lyricsRaw = sidecarParsed?.lyricsRaw ?? meta.lyricsRaw;
+        let syncedLyrics = sidecarParsed?.syncedLyrics ?? meta.syncedLyrics;
+        let lyricsSource = sidecarParsed
           ? sidecar?.ext === 'ttml' || sidecarParsed.format === 'ttml'
             ? 'ttml'
             : 'lrc'
           : meta.lyricsRaw
             ? 'embedded'
             : undefined;
+        let lyricsOffsetMs: number | undefined;
+
+        // Auto-load permanently saved lyrics from IndexedDB if not found in file
+        if (!lyricsRaw) {
+          const cached = await getPersistentLyrics(meta.title, meta.artist, meta.duration);
+          if (cached?.lyricsRaw) {
+            lyricsRaw = cached.lyricsRaw;
+            syncedLyrics = cached.syncedLyrics;
+            lyricsSource = cached.lyricsSource;
+            lyricsOffsetMs = cached.lyricsOffsetMs;
+          }
+        }
 
         const id =
           typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -337,6 +418,7 @@ export default function App() {
           lyricsRaw,
           syncedLyrics,
           lyricsSource,
+          lyricsOffsetMs,
           isFavorite: false,
           addedAt: Date.now() + i,
           playCount: 0,
@@ -375,7 +457,8 @@ export default function App() {
   const handleDeleteTrack = useCallback(
     async (trackId: string) => {
       const target = tracksRef.current.find((t) => t.id === trackId);
-      const remaining = tracksRef.current.filter((t) => t.id !== trackId);
+      const remainingLocal = tracksRef.current.filter((t) => t.id !== trackId);
+      const remainingAll = allTracksRef.current.filter((t) => t.id !== trackId);
       if (target?.artworkUrl && target.artworkUrl.startsWith('blob:')) {
         try {
           URL.revokeObjectURL(target.artworkUrl);
@@ -383,8 +466,8 @@ export default function App() {
           // Ignore revoke errors
         }
       }
-      engine.removeTrackFromEngine(trackId, remaining);
-      setTracks(remaining);
+      engine.removeTrackFromEngine(trackId, remainingAll);
+      setTracks(remainingLocal);
       setOptionsTarget((cur) => (cur?.track.id === trackId ? null : cur));
       try {
         await deleteTrackFromDevice(trackId);
@@ -424,26 +507,74 @@ export default function App() {
       lyricsRaw: string,
       syncedLyrics: LyricLine[] | undefined,
       source: 'lrc' | 'ttml' | 'manual',
+      lyricsOffsetMs?: number,
+      rawLyricFile?: string,
     ) => {
+      const target = tracksRef.current.find((t) => t.id === trackId);
+      const effectiveOffset = lyricsOffsetMs ?? target?.lyricsOffsetMs;
+      const trimmed = lyricsRaw.trim();
+
       setTracks((prev) =>
         prev.map((t) =>
           t.id === trackId
             ? {
                 ...t,
-                lyricsRaw: lyricsRaw || undefined,
-                syncedLyrics,
-                lyricsSource: lyricsRaw ? source : undefined,
+                lyricsRaw: trimmed || undefined,
+                syncedLyrics: trimmed ? syncedLyrics : undefined,
+                lyricsSource: trimmed ? source : undefined,
+                lyricsOffsetMs: effectiveOffset,
               }
             : t,
         ),
       );
+
       void updateTrackRecord(trackId, {
-        lyricsRaw: lyricsRaw || undefined,
-        syncedLyrics,
-        lyricsSource: lyricsRaw ? source : undefined,
+        lyricsRaw: trimmed || undefined,
+        syncedLyrics: trimmed ? syncedLyrics : undefined,
+        lyricsSource: trimmed ? source : undefined,
+        lyricsOffsetMs: effectiveOffset,
       }).catch(() => {});
+
+      if (target) {
+        if (trimmed) {
+          void savePersistentLyrics({
+            title: target.title,
+            artist: target.artist,
+            duration: target.duration,
+            lyricsRaw: trimmed,
+            lyricsSource: source,
+            lyricsOffsetMs: effectiveOffset,
+            syncedLyrics,
+            rawLyricFile,
+          }).catch(() => {});
+        } else {
+          void deletePersistentLyrics(target.title, target.artist, target.duration).catch(() => {});
+        }
+      }
     },
     [],
+  );
+
+  const handleChangeLyricsOffset = useCallback(
+    (offsetMs: number) => {
+      setLyricsOffsetMs(offsetMs);
+      handlePreferencesChange({ lyricsOffsetMs: offsetMs });
+
+      const current = engine.currentTrack;
+      if (current) {
+        setTracks((prev) =>
+          prev.map((t) => (t.id === current.id ? { ...t, lyricsOffsetMs: offsetMs } : t)),
+        );
+        void updateTrackRecord(current.id, { lyricsOffsetMs: offsetMs }).catch(() => {});
+        void updatePersistentLyricsOffset(
+          current.title,
+          current.artist,
+          current.duration,
+          offsetMs,
+        ).catch(() => {});
+      }
+    },
+    [engine.currentTrack, handlePreferencesChange],
   );
 
   const handlePlayFromList = useCallback(
@@ -458,9 +589,269 @@ export default function App() {
     [engine],
   );
 
+  const appendOnlineErrorLog = useCallback((trackId: string, entry: string) => {
+    const time = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const formatted = `[${time}] ${entry}`;
+    setOnlineErrorLogsByTrack((prev) => {
+      const existing = prev[trackId] ?? [];
+      return {
+        ...prev,
+        [trackId]: [formatted, ...existing].slice(0, 8),
+      };
+    });
+  }, []);
+
+  const handleSelectOnlineMatch = useCallback(
+    async (
+      track: Track,
+      candidate: OnlineTtmlCandidate,
+      options?: { isAuto?: boolean; forceRefresh?: boolean },
+    ) => {
+      const isAuto = options?.isAuto ?? false;
+      setLoadingOnlineFile(candidate.rawLyricFile);
+      if (!isAuto) {
+        setOnlineLyricsStatus({
+          trackId: track.id,
+          message: `Loading “${candidate.title}”…`,
+        });
+      }
+
+      const exactDuration = Math.round(
+        engine.duration > 0 && engine.currentTrackId === track.id
+          ? engine.duration
+          : track.duration,
+      );
+
+      const fetchRes = await fetchAndParseAmllTtml({
+        candidate,
+        trackTitle: track.title,
+        trackArtist: track.artist,
+        trackDuration: exactDuration,
+        forceRefresh: options?.forceRefresh ?? false,
+      });
+
+      setLoadingOnlineFile((cur) => (cur === candidate.rawLyricFile ? null : cur));
+
+      if (fetchRes.status === 'found' && fetchRes.lyricsRaw) {
+        const savedSource: 'lrc' | 'ttml' | 'manual' =
+          fetchRes.lyricsFormat === 'lrc'
+            ? 'lrc'
+            : fetchRes.lyricsFormat === 'plain'
+              ? 'manual'
+              : 'ttml';
+        handleSaveLyrics(
+          track.id,
+          fetchRes.lyricsRaw,
+          fetchRes.syncedLyrics,
+          savedSource,
+          track.lyricsOffsetMs,
+          candidate.rawLyricFile,
+        );
+        setActiveOnlineFileByTrack((prev) => ({
+          ...prev,
+          [track.id]: candidate.rawLyricFile,
+        }));
+        if (!isAuto) {
+          setOnlineLyricsStatus({ trackId: track.id, message: fetchRes.message });
+        }
+        return true;
+      }
+
+      if (fetchRes.errorDetail) {
+        appendOnlineErrorLog(track.id, fetchRes.errorDetail);
+      }
+      if (!isAuto) {
+        setOnlineLyricsStatus({ trackId: track.id, message: fetchRes.message });
+      }
+      return false;
+    },
+    [appendOnlineErrorLog, engine.currentTrackId, engine.duration, handleSaveLyrics],
+  );
+
+  const handleSearchOnlineLyrics = useCallback(
+    async (
+      track: Track,
+      options?: { isAuto?: boolean; forceRefresh?: boolean; customQuery?: string },
+    ) => {
+      const isAuto = options?.isAuto ?? false;
+      const forceRefresh = options?.forceRefresh ?? false;
+      const customQuery = options?.customQuery?.trim() || undefined;
+      const exactDuration = Math.round(
+        engine.duration > 0 && engine.currentTrackId === track.id
+          ? engine.duration
+          : track.duration,
+      );
+
+      setSearchingLyricsTrackId(track.id);
+      if (!isAuto) {
+        setOnlineLyricsStatus({ trackId: track.id, message: 'Searching lyrics pipeline...' });
+      }
+
+      // Check IndexedDB persistent lyrics first before querying the network
+      if (!forceRefresh && !customQuery) {
+        const persistent = await getPersistentLyrics(track.title, track.artist, exactDuration);
+        if (persistent?.lyricsRaw) {
+          handleSaveLyrics(
+            track.id,
+            persistent.lyricsRaw,
+            persistent.syncedLyrics,
+            persistent.lyricsSource,
+            persistent.lyricsOffsetMs,
+            persistent.rawLyricFile,
+          );
+          if (typeof persistent.lyricsOffsetMs === 'number') {
+            setLyricsOffsetMs(persistent.lyricsOffsetMs);
+          }
+          if (persistent.rawLyricFile) {
+            setActiveOnlineFileByTrack((prev) => ({
+              ...prev,
+              [track.id]: persistent.rawLyricFile!,
+            }));
+          }
+          setSearchingLyricsTrackId((cur) => (cur === track.id ? null : cur));
+          if (!isAuto) {
+            setOnlineLyricsStatus({ trackId: track.id, message: 'Loaded permanently saved lyrics.' });
+          }
+          return;
+        }
+
+        const offlineCached = await loadCachedOfflineTrackTtml({
+          title: track.title,
+          artist: track.artist,
+          trackDuration: exactDuration,
+        });
+        if (offlineCached?.status === 'found' && offlineCached.lyricsRaw) {
+          const cachedSource: 'lrc' | 'ttml' | 'manual' =
+            offlineCached.lyricsFormat === 'lrc'
+              ? 'lrc'
+              : offlineCached.lyricsFormat === 'plain'
+                ? 'manual'
+                : 'ttml';
+          handleSaveLyrics(
+            track.id,
+            offlineCached.lyricsRaw,
+            offlineCached.syncedLyrics,
+            cachedSource,
+            track.lyricsOffsetMs,
+            offlineCached.rawLyricFile,
+          );
+          setActiveOnlineFileByTrack((prev) => ({
+            ...prev,
+            [track.id]: offlineCached.rawLyricFile,
+          }));
+          setSearchingLyricsTrackId((cur) => (cur === track.id ? null : cur));
+          return;
+        }
+      }
+
+      const searchRes = await searchOnlineTtmlMatches({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: exactDuration,
+        customQuery,
+        forceRefresh,
+        includeAlternatives: !isAuto,
+        onStatus: (statusMessage) => {
+          if (!isAuto) {
+            setOnlineLyricsStatus({ trackId: track.id, message: statusMessage });
+          }
+        },
+      });
+
+      setSearchingLyricsTrackId((cur) => (cur === track.id ? null : cur));
+
+      if (searchRes.errors.length > 0) {
+        for (const errMsg of searchRes.errors) {
+          appendOnlineErrorLog(track.id, errMsg);
+        }
+      }
+
+      if (!isAuto) {
+        setOnlineLyricsStatus({ trackId: track.id, message: searchRes.statusMessage });
+      }
+
+      if (searchRes.status !== 'ok') {
+        return;
+      }
+
+      setOnlineMatchesByTrack((prev) => ({
+        ...prev,
+        [track.id]: searchRes.matches,
+      }));
+
+      if (searchRes.matches.length === 0) {
+        return;
+      }
+
+      const latest = allTracksRef.current.find((t) => t.id === track.id);
+      // Auto-load top match if track has no lyrics yet (preserve existing lyrics during manual search so user can pick from list)
+      if (!latest?.lyricsRaw) {
+        await handleSelectOnlineMatch(track, searchRes.matches[0], {
+          isAuto,
+          forceRefresh: false,
+        });
+      }
+    },
+    [
+      appendOnlineErrorLog,
+      engine.currentTrackId,
+      engine.duration,
+      handleSaveLyrics,
+      handleSelectOnlineMatch,
+    ],
+  );
+
+  useEffect(() => {
+    const activeTrack = engine.currentTrack;
+    if (!activeTrack) return;
+
+    // Apply track's persistent sync offset
+    if (typeof activeTrack.lyricsOffsetMs === 'number') {
+      setLyricsOffsetMs(activeTrack.lyricsOffsetMs);
+    } else {
+      setLyricsOffsetMs(0);
+    }
+
+    // Auto-load lyrics from IndexedDB if active track doesn't have lyrics
+    if (!activeTrack.lyricsRaw) {
+      void (async () => {
+        const cached = await getPersistentLyrics(
+          activeTrack.title,
+          activeTrack.artist,
+          activeTrack.duration,
+        );
+        if (cached?.lyricsRaw) {
+          handleSaveLyrics(
+            activeTrack.id,
+            cached.lyricsRaw,
+            cached.syncedLyrics,
+            cached.lyricsSource,
+            cached.lyricsOffsetMs,
+            cached.rawLyricFile,
+          );
+          if (typeof cached.lyricsOffsetMs === 'number') {
+            setLyricsOffsetMs(cached.lyricsOffsetMs);
+          }
+          return;
+        }
+
+        // If not found in IndexedDB, run auto search if playing
+        if (engine.isPlaying && !autoLyricsAttemptedRef.current.has(activeTrack.id)) {
+          autoLyricsAttemptedRef.current.add(activeTrack.id);
+          void handleSearchOnlineLyrics(activeTrack, { isAuto: true, forceRefresh: false });
+        }
+      })();
+    }
+  }, [engine.currentTrack?.id, engine.isPlaying, handleSaveLyrics, handleSearchOnlineLyrics]);
+
   return (
     <div
-      className="min-h-screen bg-black text-white relative"
+      className="min-h-screen bg-black text-white relative pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]"
       onDragOver={(e) => {
         e.preventDefault();
         if (!isDragOver) setIsDragOver(true);
@@ -518,6 +909,12 @@ export default function App() {
         </div>
       )}
 
+      {/* Top Dynamic Island / Status Bar Safe-Area Shield */}
+      <div
+        aria-hidden="true"
+        className="fixed top-0 left-0 right-0 h-[env(safe-area-inset-top,0px)] bg-black z-30 pointer-events-none"
+      />
+
       {/* Main Content */}
       <main className="min-h-screen">
         {!isLoaded ? (
@@ -547,7 +944,7 @@ export default function App() {
 
             {activeTab === 'favorites' && (
               <FavoritesView
-                tracks={tracks}
+                tracks={allTracks}
                 currentTrackId={engine.currentTrackId}
                 isPlaying={engine.isPlaying}
                 onPlayTrack={(track, queueIds) => handlePlayFromList(track, queueIds, null)}
@@ -573,6 +970,25 @@ export default function App() {
                 playbackError={engine.playbackError}
                 airPlayAvailable={engine.airPlayAvailable}
                 isAirPlayActive={engine.isAirPlayActive}
+                isSearchingOnlineLyrics={
+                  Boolean(engine.currentTrack) &&
+                  searchingLyricsTrackId === engine.currentTrack?.id
+                }
+                loadingOnlineFile={loadingOnlineFile}
+                onlineMatches={
+                  engine.currentTrack ? onlineMatchesByTrack[engine.currentTrack.id] ?? [] : []
+                }
+                activeOnlineFile={
+                  engine.currentTrack ? activeOnlineFileByTrack[engine.currentTrack.id] : undefined
+                }
+                onlineErrorLogs={
+                  engine.currentTrack ? onlineErrorLogsByTrack[engine.currentTrack.id] ?? [] : []
+                }
+                onlineLyricsMessage={
+                  engine.currentTrack && onlineLyricsStatus?.trackId === engine.currentTrack.id
+                    ? onlineLyricsStatus.message
+                    : null
+                }
                 getPlaybackSnapshot={engine.getPlaybackSnapshot}
                 onTogglePlay={() => void engine.togglePlay()}
                 onNext={engine.next}
@@ -585,6 +1001,39 @@ export default function App() {
                 onToggleEqEnabled={engine.toggleEqEnabled}
                 onOpenAirPlay={engine.openAirPlayPicker}
                 onSaveLyrics={handleSaveLyrics}
+                onSearchOnlineLyrics={(customQuery) => {
+                  if (engine.currentTrack) {
+                    const existingMatches = onlineMatchesByTrack[engine.currentTrack.id];
+                    void handleSearchOnlineLyrics(engine.currentTrack, {
+                      isAuto: false,
+                      customQuery,
+                      forceRefresh:
+                        Boolean(existingMatches) &&
+                        !customQuery &&
+                        (typeof navigator === 'undefined' || navigator.onLine !== false),
+                    });
+                  }
+                }}
+                onSelectOnlineMatch={(candidate) => {
+                  if (engine.currentTrack) {
+                    void handleSelectOnlineMatch(engine.currentTrack, candidate, {
+                      isAuto: false,
+                      forceRefresh: false,
+                    });
+                  }
+                }}
+                onClearOnlineErrorLogs={() => {
+                  if (engine.currentTrack) {
+                    const id = engine.currentTrack.id;
+                    setOnlineErrorLogsByTrack((prev) => {
+                      const next = { ...prev };
+                      delete next[id];
+                      return next;
+                    });
+                  }
+                }}
+                onDismissOnlineLyricsMessage={() => setOnlineLyricsStatus(null)}
+                onChangeLyricsOffset={handleChangeLyricsOffset}
                 backLabel={playbackOriginAlbum?.name}
                 onBack={() => {
                   setSelectedAlbumKey(playbackOriginAlbum ? playbackOriginAlbum.key : null);
@@ -639,7 +1088,7 @@ export default function App() {
         {optionsTarget && (
           <TrackOptionsSheet
             track={
-              tracks.find((t) => t.id === optionsTarget.track.id) ?? optionsTarget.track
+              allTracks.find((t) => t.id === optionsTarget.track.id) ?? optionsTarget.track
             }
             isActive={optionsTarget.track.id === engine.currentTrackId}
             isPlaying={engine.isPlaying}
@@ -649,6 +1098,7 @@ export default function App() {
             onPlayNext={(trackId) => engine.queuePlayNext(trackId)}
             onToggleFavorite={handleToggleFavorite}
             onDelete={(trackId) => void handleDeleteTrack(trackId)}
+            onClearLyrics={(trackId) => handleSaveLyrics(trackId, '', undefined, 'manual')}
             onClose={() => setOptionsTarget(null)}
           />
         )}

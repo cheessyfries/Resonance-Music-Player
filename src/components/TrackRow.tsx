@@ -140,7 +140,9 @@ export function TrackRow({
               </>
             )}
             <span aria-hidden="true">·</span>
-            <span className="font-mono text-[11px] uppercase shrink-0">{track.format}</span>
+            <span className="font-mono text-[11px] uppercase shrink-0">
+              {track.format}
+            </span>
           </div>
         </div>
 

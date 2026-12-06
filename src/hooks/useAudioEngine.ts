@@ -152,10 +152,10 @@ export function useAudioEngine({
   }, []);
 
   const resolveTrackBlobUrl = useCallback(async (trackId: string): Promise<string | null> => {
+    const meta = stateRef.current.tracks.find((t) => t.id === trackId);
     const cached = blobUrlCacheRef.current.get(trackId);
     if (cached) return cached;
 
-    const meta = stateRef.current.tracks.find((t) => t.id === trackId);
     let blob: Blob | undefined;
     try {
       blob = await getTrackAudioBlob(trackId, meta?.format);
@@ -282,7 +282,7 @@ export function useAudioEngine({
       }
 
       const oldUrl = blobUrlCacheRef.current.get(trackId);
-      if (oldUrl) {
+      if (oldUrl && oldUrl.startsWith('blob:')) {
         try {
           URL.revokeObjectURL(oldUrl);
         } catch {
@@ -341,9 +341,9 @@ export function useAudioEngine({
     [getActiveOrder],
   );
 
-  // Only attach Web Audio EQ graph when non-flat EQ is active so default playback
-  // stays 100% on the native OS media daemon and keeps playing when phone screen locks.
-  const ensureEqGraphIfNeeded = useCallback(() => {
+  // Only attach Web Audio EQ graph when non-flat EQ is active on local files so default playback
+  // (and cross-origin external module streams) stays on the native OS media pipeline.
+  const ensureEqGraphIfNeeded = useCallback((forTrackId?: string) => {
     if (!needsWebAudioEq(eqStateRef.current.eqEnabled, eqStateRef.current.eqGains)) {
       return;
     }
@@ -458,7 +458,7 @@ export function useAudioEngine({
       clearVolumeFade();
 
       if (autoplay) {
-        ensureEqGraphIfNeeded();
+        ensureEqGraphIfNeeded(trackId);
       }
 
       const effectiveOrder =
@@ -518,9 +518,7 @@ export function useAudioEngine({
       setCurrentTime(0);
 
       const trackMeta = stateRef.current.tracks.find((t) => t.id === trackId);
-      if (trackMeta && trackMeta.duration > 0) {
-        setDuration(trackMeta.duration);
-      }
+      setDuration(trackMeta && trackMeta.duration > 0 ? trackMeta.duration : 0);
 
       activeDeckIdxRef.current = targetIdx;
 
@@ -952,7 +950,9 @@ export function useAudioEngine({
       deck0.removeAttribute('src');
       deck1.removeAttribute('src');
       for (const url of urlCache.values()) {
-        URL.revokeObjectURL(url);
+        if (url.startsWith('blob:')) {
+          URL.revokeObjectURL(url);
+        }
       }
       urlCache.clear();
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -993,7 +993,7 @@ export function useAudioEngine({
 
     if (shouldUseEq) {
       if (!audioCtxRef.current) {
-        ensureEqGraphIfNeeded();
+        ensureEqGraphIfNeeded(currentTrackId);
       }
       filtersRef.current.forEach((filter, idx) => {
         const target = eqEnabled ? (eqGains[idx] ?? 0) : 0;
@@ -1056,7 +1056,7 @@ export function useAudioEngine({
         void preloadUpcoming(savedTrackId);
       }
     }
-  }, [attachDeckListeners, eqEnabled, eqGains, ensureEqGraphIfNeeded, preloadUpcoming]);
+  }, [attachDeckListeners, currentTrackId, eqEnabled, eqGains, ensureEqGraphIfNeeded, preloadUpcoming, tracks]);
 
   // Preload initial track without autoplaying on launch
   const initialLoadedRef = useRef(false);
@@ -1264,7 +1264,9 @@ export function useAudioEngine({
     (trackId: string, remainingTracks: Track[]) => {
       const cachedUrl = blobUrlCacheRef.current.get(trackId);
       if (cachedUrl) {
-        URL.revokeObjectURL(cachedUrl);
+        if (cachedUrl.startsWith('blob:')) {
+          URL.revokeObjectURL(cachedUrl);
+        }
         blobUrlCacheRef.current.delete(trackId);
       }
 

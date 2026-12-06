@@ -248,8 +248,8 @@ export function LibraryView({
     const albumQueue = selectedAlbum.tracks.map((t) => t.id);
     const originAlbum: AlbumOrigin = { key: selectedAlbum.key, name: selectedAlbum.name };
     return (
-      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-6 pb-32">
-        <div className="flex items-center justify-between border-b border-white/[0.12] pb-3 mb-6">
+      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pb-safe-page">
+        <div className="pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+0.5rem))] flex items-center justify-between border-b border-white/[0.12] pb-3 mb-6">
           <button
             type="button"
             onClick={() => onSelectAlbumKey(null)}
@@ -323,9 +323,9 @@ export function LibraryView({
   }
 
   return (
-    <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-6 pb-32">
+    <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pb-safe-page">
       {/* Minimal Header */}
-      <header className="flex items-center justify-between gap-4 pb-4 border-b border-white/[0.12]">
+      <header className="pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+0.5rem))] flex items-center justify-between gap-4 pb-4 border-b border-white/[0.12]">
         <h1 className="text-2xl font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
           Library
         </h1>
@@ -421,7 +421,7 @@ export function LibraryView({
             Or drop audio files or folders anywhere
           </p>
         </div>
-      ) : (
+      ) : tracks.length > 0 ? (
         <>
           {/* 3D Swipeable CD Rack of Albums on Top */}
           {filteredAlbums.length > 0 && (
@@ -526,7 +526,7 @@ export function LibraryView({
             )}
           </section>
         </>
-      )}
+      ) : null}
     </div>
   );
 }

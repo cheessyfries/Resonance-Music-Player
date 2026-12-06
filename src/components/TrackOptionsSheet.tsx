@@ -1,4 +1,4 @@
-import { Heart, ListPlus, Pause, Play, Trash2, X } from 'lucide-react';
+import { FileX, Heart, ListPlus, Pause, Play, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import type { Track } from '../types/audio';
@@ -13,6 +13,7 @@ interface TrackOptionsSheetProps {
   onPlayNext: (trackId: string) => void;
   onToggleFavorite: (trackId: string) => void;
   onDelete: (trackId: string) => void;
+  onClearLyrics?: (trackId: string) => void;
   onClose: () => void;
 }
 
@@ -24,6 +25,7 @@ export function TrackOptionsSheet({
   onPlayNext,
   onToggleFavorite,
   onDelete,
+  onClearLyrics,
   onClose,
 }: TrackOptionsSheetProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -57,7 +59,7 @@ export function TrackOptionsSheet({
         exit={{ opacity: 0, y: 24, scale: 0.98 }}
         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md bg-black border-t sm:border border-white/[0.18] rounded-t-3xl sm:rounded-3xl overflow-hidden pb-6 sm:pb-3"
+        className="w-full sm:max-w-md bg-black border-t sm:border border-white/[0.18] rounded-t-3xl sm:rounded-3xl overflow-hidden pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] sm:pb-3"
       >
         {/* Sheet Handle (mobile) */}
         <div className="pt-2.5 pb-1 flex justify-center sm:hidden">
@@ -141,6 +143,20 @@ export function TrackOptionsSheet({
             />
             <span>{track.isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}</span>
           </button>
+
+          {Boolean(track.lyricsRaw) && (
+            <button
+              type="button"
+              onClick={() => {
+                onClearLyrics?.(track.id);
+                onClose();
+              }}
+              className="w-full min-h-[52px] px-3 rounded-2xl flex items-center gap-3.5 text-left text-[15px] font-medium text-white hover:bg-white/[0.06] active:bg-white/[0.1] transition-colors border-b border-white/[0.08]"
+            >
+              <FileX size={18} strokeWidth={1.6} className="text-white/75 shrink-0" />
+              <span>Clear Saved Lyrics</span>
+            </button>
+          )}
 
           {!confirmDelete ? (
             <button
