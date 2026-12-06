@@ -561,11 +561,11 @@ async function queryBetterLyricsTtml(params: {
     if (attempt.d > 0) qs.set('d', String(attempt.d));
 
     const res = await fetchJsonResponse<BoiduApiResponse>(
-      `/api/lyrics/boidu?${qs.toString()}`,
+      `https://boidu.dev{qs.toString()}`,
       { forceRefresh },
     );
 
-    if (res.ok && res.data?.ok && typeof res.data.ttml === 'string' && isTtmlText(res.data.ttml)) {
+    if (res.ok && typeof res.data?.ttml === 'string' && isTtmlText(res.data.ttml)) {
       const slug = normalizeLyricQueryString(`${attempt.s}-${attempt.a}`, true) || 'track';
       const maskedCount = countMaskedProfanity(res.data.ttml);
       return {
@@ -622,12 +622,12 @@ async function queryPaxsenixTtml(params: {
   if (durationSec > 0) qs.set('duration', String(durationSec));
 
   const res = await fetchJsonResponse<PaxsenixApiResponse>(
-    `/api/lyrics/paxsenix?${qs.toString()}`,
+    `https://paxsenix.org{qs.toString()}`,
     { forceRefresh },
   );
 
-  if (res.ok && res.data?.ok && typeof res.data.ttml === 'string' && isTtmlText(res.data.ttml)) {
-    const m = res.data.match;
+  if (res.ok && typeof res.data?.ttml === 'string' && isTtmlText(res.data.ttml)) {
+    const m = res.data.match || res.data;
     const diff =
       durationSec > 0 && m?.durationSec
         ? Math.abs(Math.round(m.durationSec) - durationSec)
