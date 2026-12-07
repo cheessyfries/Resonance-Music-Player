@@ -155,48 +155,104 @@ function countMaskedProfanity(text: string): number {
   return matches ? matches.length : 0;
 }
 
-async function fetchJsonResponse<T>(
+interface CapacitorHttpPlugin {
+  get?: (options: {
+    url: string;
+    headers?: Record<string, string>;
+  }) => Promise<{ status: number; data: unknown }>;
+  request?: (options: {
+    method: string;
+    url: string;
+    headers?: Record<string, string>;
+  }) => Promise<{ status: number; data: unknown }>;
+}
+
+function getCapacitorHttp(): CapacitorHttpPlugin | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const win = window as unknown as {
+    Capacitor?: {
+      Plugins?: {
+        CapacitorHttp?: CapacitorHttpPlugin;
+      };
+    };
+  };
+  return win.Capacitor?.Plugins?.CapacitorHttp;
+}
+
+function isWebHttpHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location?.protocol;
+  return p === 'http:' || p === 'https:';
+}
+
+async function fetchRawResponse<T = unknown>(
   url: string,
-  options: { timeoutMs?: number; forceRefresh?: boolean } = {},
+  options: { timeoutMs?: number; forceRefresh?: boolean; headers?: Record<string, string> } = {},
 ): Promise<{ status: number; ok: boolean; data: T | null; rawText: string }> {
   const timeoutMs = options.timeoutMs ?? FETCH_TIMEOUT_MS;
+  const headers = {
+    Accept: 'application/json, text/xml, application/ttml+xml, text/plain, */*',
+    ...(options.headers ?? {}),
+  };
+
+  // Prefer native CapacitorHttp on iOS/Android standalone builds to bypass WKWebView CORS
+  const capHttp = getCapacitorHttp();
+  if (capHttp && /^https?:\/\//i.test(url)) {
+    const capCall = capHttp.get
+      ? capHttp.get({ url, headers })
+      : capHttp.request?.({ method: 'GET', url, headers });
+
+    if (capCall) {
+      let timerId: ReturnType<typeof globalThis.setTimeout> | undefined;
+      try {
+        const res = await Promise.race([
+          capCall,
+          new Promise<never>((_, reject) => {
+            timerId = globalThis.setTimeout(
+              () => reject(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`)),
+              timeoutMs,
+            );
+          }),
+        ]);
+        const status = typeof res.status === 'number' ? res.status : 0;
+        let rawText = '';
+        let data: T | null = null;
+        if (typeof res.data === 'string') {
+          rawText = res.data;
+          try {
+            data = res.data ? (JSON.parse(res.data) as T) : null;
+          } catch {
+            data = null;
+          }
+        } else if (res.data !== null && res.data !== undefined) {
+          data = res.data as T;
+          try {
+            rawText = JSON.stringify(res.data);
+          } catch {
+            rawText = String(res.data);
+          }
+        }
+        return {
+          status,
+          ok: status >= 200 && status < 300,
+          data,
+          rawText,
+        };
+      } finally {
+        if (timerId !== undefined) globalThis.clearTimeout(timerId);
+      }
+    }
+  }
+
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller
     ? globalThis.setTimeout(() => controller.abort(), timeoutMs)
     : undefined;
 
   try {
-    const capHttp = (window as any).Capacitor?.Plugins?.CapacitorHttp;
-    if (capHttp && (window as any).Capacitor?.isNativePlatform?.()) {
-      const capRes = await capHttp.get({
-        url,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
-          'Accept': 'application/json, text/plain, */*'
-        },
-        connectTimeout: timeoutMs,
-        readTimeout: timeoutMs,
-      });
-      const rawText = typeof capRes.data === 'string' ? capRes.data : JSON.stringify(capRes.data ?? '');
-      let data: T | null = null;
-      if (capRes.data && typeof capRes.data === 'object') {
-        data = capRes.data as T;
-      } else {
-        try {
-          data = rawText ? (JSON.parse(rawText) as T) : null;
-        } catch {
-          data = null;
-        }
-      }
-      return {
-        status: capRes.status,
-        ok: capRes.status >= 200 && capRes.status < 300,
-        data,
-        rawText,
-      };
-    }
     const response = await fetch(url, {
       cache: options.forceRefresh ? 'no-cache' : 'default',
+      headers,
       signal: controller?.signal,
     });
     const rawText = await response.text();
@@ -214,7 +270,7 @@ async function fetchJsonResponse<T>(
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s (${url})`);
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
     }
     throw err;
   } finally {
@@ -490,24 +546,26 @@ export function convertLrclibLyricsfileToTtml(yamlText: string): string | null {
   return `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div>${pNodes}</div></body></tt>`;
 }
 
-interface BoiduApiResponse {
-  ok?: boolean;
-  ttml?: string;
-  error?: string;
+interface PaxsenixWordItem {
+  text?: string;
+  timestamp?: number;
+  endtime?: number;
 }
 
-interface PaxsenixApiResponse {
-  ok?: boolean;
-  ttml?: string;
-  error?: string;
-  match?: {
-    id: string;
-    title: string;
-    artist: string;
-    album?: string;
-    durationSec?: number;
-    trackExplicitness?: string;
-  };
+interface PaxsenixLineItem {
+  timestamp?: number;
+  endtime?: number;
+  background?: boolean;
+  text?: PaxsenixWordItem[] | string;
+}
+
+interface ItunesTrackResult {
+  trackId?: number;
+  trackName?: string;
+  artistName?: string;
+  collectionName?: string;
+  trackTimeMillis?: number;
+  trackExplicitness?: 'explicit' | 'cleaned' | 'notExplicit' | string;
 }
 
 interface LrclibItem {
@@ -522,6 +580,297 @@ interface LrclibItem {
   plainLyrics?: string;
   syncedLyrics?: string;
   lyricsfile?: string;
+}
+
+function buildTtmlFromPaxsenixContent(lines: PaxsenixLineItem[]): string | null {
+  if (!Array.isArray(lines) || lines.length === 0) return null;
+
+  const pNodes: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const words = Array.isArray(line.text) ? line.text : [];
+    const plainLineText = typeof line.text === 'string' ? line.text.trim() : '';
+
+    const startMs =
+      typeof line.timestamp === 'number' && Number.isFinite(line.timestamp)
+        ? line.timestamp
+        : words[0]?.timestamp;
+    if (typeof startMs !== 'number' || !Number.isFinite(startMs)) continue;
+
+    const nextLineStart = lines[i + 1]?.timestamp;
+    const endMs =
+      typeof line.endtime === 'number' && Number.isFinite(line.endtime)
+        ? line.endtime
+        : typeof nextLineStart === 'number' && nextLineStart > startMs
+          ? nextLineStart
+          : startMs + 3000;
+
+    const roleAttr = line.background ? ' ttm:role="x-bg"' : '';
+
+    if (words.length > 0) {
+      const spans = words
+        .map((w, wIdx) => {
+          const wText = w.text ?? '';
+          if (!wText) return '';
+          const wStart =
+            typeof w.timestamp === 'number' && Number.isFinite(w.timestamp) ? w.timestamp : startMs;
+          const nextWStart = words[wIdx + 1]?.timestamp;
+          const wEnd =
+            typeof w.endtime === 'number' && Number.isFinite(w.endtime)
+              ? w.endtime
+              : typeof nextWStart === 'number' && nextWStart > wStart
+                ? nextWStart
+                : endMs;
+          const spacer = wIdx < words.length - 1 && !/\s$/.test(wText) ? ' ' : '';
+          return `<span begin="${formatTtmlClockMs(wStart)}" end="${formatTtmlClockMs(Math.max(wStart, wEnd))}">${escapeXml(wText + spacer)}</span>`;
+        })
+        .filter(Boolean)
+        .join('');
+
+      if (spans) {
+        pNodes.push(
+          `<p begin="${formatTtmlClockMs(startMs)}" end="${formatTtmlClockMs(Math.max(startMs, endMs))}"${roleAttr}>${spans}</p>`,
+        );
+      }
+    } else if (plainLineText) {
+      pNodes.push(
+        `<p begin="${formatTtmlClockMs(startMs)}" end="${formatTtmlClockMs(Math.max(startMs, endMs))}"${roleAttr}>${escapeXml(plainLineText)}</p>`,
+      );
+    }
+  }
+
+  if (pNodes.length === 0) return null;
+  return `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word"><body><div>${pNodes.join('')}</div></body></tt>`;
+}
+
+/**
+ * Extracts raw TTML XML from a text or JSON upstream response:
+ * 1. Reads raw text first — if it starts with `<tt` or `<?xml`, uses it directly.
+ * 2. Otherwise parses JSON and inspects `ttml`, `lyrics`, `data.ttml`, `data.lyrics`,
+ *    `lyric`, `ttmlContent`, `content` (string or word-sync array).
+ */
+function extractTtmlFromUpstreamResponse(
+  rawText: string,
+  parsedData: unknown,
+): { ttml: string | null; errorMessage?: string } {
+  const trimmed = (rawText ?? '').trim();
+  if (trimmed.startsWith('<tt') || trimmed.startsWith('<?xml') || isTtmlText(trimmed)) {
+    return { ttml: trimmed };
+  }
+
+  let json: Record<string, unknown> | null =
+    parsedData && typeof parsedData === 'object' && !Array.isArray(parsedData)
+      ? (parsedData as Record<string, unknown>)
+      : null;
+
+  if (!json && trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        json = parsed as Record<string, unknown>;
+      }
+    } catch {
+      json = null;
+    }
+  }
+
+  if (!json) {
+    return { ttml: null };
+  }
+
+  const dataObj =
+    json.data && typeof json.data === 'object' && !Array.isArray(json.data)
+      ? (json.data as Record<string, unknown>)
+      : null;
+
+  const stringCandidates = [
+    json.ttml,
+    json.lyrics,
+    dataObj?.ttml,
+    dataObj?.lyrics,
+    json.lyric,
+    json.ttmlContent,
+    typeof json.content === 'string' ? json.content : undefined,
+    typeof dataObj?.content === 'string' ? dataObj.content : undefined,
+  ];
+
+  for (const cand of stringCandidates) {
+    if (typeof cand === 'string') {
+      const cTrim = cand.trim();
+      if (cTrim.startsWith('<tt') || cTrim.startsWith('<?xml') || isTtmlText(cTrim)) {
+        return { ttml: cTrim };
+      }
+    }
+  }
+
+  if (Array.isArray(json.content)) {
+    const built = buildTtmlFromPaxsenixContent(json.content as PaxsenixLineItem[]);
+    if (built) return { ttml: built };
+  }
+
+  const errMsg =
+    typeof json.message === 'string'
+      ? json.message
+      : typeof json.error === 'string'
+        ? json.error
+        : undefined;
+  return { ttml: null, errorMessage: errMsg };
+}
+
+function scoreItunesCandidate(
+  item: ItunesTrackResult,
+  targetTitle: string,
+  targetArtist: string,
+  targetAlbum: string,
+  targetDurationSec: number,
+  customQuery: string,
+): number {
+  const itemTitle = item.trackName?.trim() || '';
+  const itemArtist = item.artistName?.trim() || '';
+  if (!itemTitle || !item.trackId) return -999;
+
+  const itemTitleRaw = normalizeLyricQueryString(itemTitle, false);
+  const itemTitleClean = normalizeLyricQueryString(itemTitle, true);
+  const targetTitleRaw = normalizeLyricQueryString(targetTitle || customQuery, false);
+  const targetTitleClean = normalizeLyricQueryString(targetTitle || customQuery, true);
+
+  let titleScore = 0;
+  if (targetTitleRaw && itemTitleRaw === targetTitleRaw) {
+    titleScore = 130;
+  } else if (targetTitleClean && itemTitleClean === targetTitleClean) {
+    titleScore = 115;
+  } else if (
+    targetTitleClean.length >= 3 &&
+    (itemTitleClean.includes(targetTitleClean) || targetTitleClean.includes(itemTitleClean))
+  ) {
+    titleScore = 65;
+  } else if (customQuery) {
+    const combined = `${itemTitleClean} ${normalizeLyricQueryString(itemArtist, true)}`.trim();
+    const qTokens = normalizeLyricQueryString(customQuery, true)
+      .split(' ')
+      .filter((t) => t.length >= 2);
+    if (qTokens.length > 0 && qTokens.every((tok) => combined.includes(tok))) {
+      titleScore = 70;
+    }
+  }
+
+  if (titleScore === 0) return -999;
+
+  let artistScore = 0;
+  const targetArtistNorm = normalizeLyricQueryString(targetArtist, true);
+  const isUnknownArtist =
+    !targetArtistNorm || targetArtistNorm === 'unknown artist' || targetArtistNorm === 'unknown';
+  if (!isUnknownArtist) {
+    const itemArtistNorm = normalizeLyricQueryString(itemArtist, true);
+    if (itemArtistNorm === targetArtistNorm) {
+      artistScore = 110;
+    } else if (
+      itemArtistNorm.includes(targetArtistNorm) ||
+      targetArtistNorm.includes(itemArtistNorm)
+    ) {
+      artistScore = 80;
+    } else {
+      const targetTokens = targetArtistNorm.split(' ').filter((t) => t.length >= 2);
+      const overlap = targetTokens.filter((t) => itemArtistNorm.includes(t)).length;
+      artistScore = overlap > 0 ? 45 : -45;
+    }
+  }
+
+  let durationScore = 0;
+  if (targetDurationSec > 0 && typeof item.trackTimeMillis === 'number' && item.trackTimeMillis > 0) {
+    const candSec = item.trackTimeMillis / 1000;
+    const diff = Math.abs(candSec - targetDurationSec);
+    if (diff <= 1.5) durationScore = 160;
+    else if (diff <= 3.5) durationScore = 120;
+    else if (diff <= 8) durationScore = 65;
+    else if (diff <= 20) durationScore = 10;
+    else durationScore = -120;
+  }
+
+  let albumScore = 0;
+  const targetAlbumNorm = normalizeLyricQueryString(targetAlbum, true);
+  if (
+    targetAlbumNorm &&
+    targetAlbumNorm !== 'unknown album' &&
+    item.collectionName &&
+    normalizeLyricQueryString(item.collectionName, true) === targetAlbumNorm
+  ) {
+    albumScore = 20;
+  }
+
+  let versionPenalty = 0;
+  const targetLower = (targetTitle || customQuery).toLowerCase();
+  const itemLower = `${itemTitle} ${item.collectionName || ''}`.toLowerCase();
+  for (const tag of ['instrumental', 'karaoke', 'tribute', 'originally performed']) {
+    if (itemLower.includes(tag) && !targetLower.includes(tag)) {
+      versionPenalty -= 400;
+    }
+  }
+
+  let explicitScore = 0;
+  if (item.trackExplicitness === 'explicit') {
+    explicitScore = 350;
+  } else if (item.trackExplicitness === 'cleaned') {
+    explicitScore = 10;
+  }
+
+  return titleScore + artistScore + durationScore + albumScore + versionPenalty + explicitScore;
+}
+
+async function discoverExplicitAppleMusicTracks(
+  searchTerm: string,
+): Promise<ItunesTrackResult[]> {
+  // Only scrape Apple Music web search when CapacitorHttp can bypass browser CORS
+  if (!getCapacitorHttp()) return [];
+  try {
+    const res = await fetchRawResponse(
+      `https://music.apple.com/us/search?term=${encodeURIComponent(searchTerm)}`,
+      { timeoutMs: 5000 },
+    );
+    if (!res.ok || !res.rawText) return [];
+    const match = res.rawText.match(/id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/);
+    if (!match?.[1]) return [];
+    const data = JSON.parse(match[1]) as unknown;
+
+    const explicitIds: string[] = [];
+    const seen = new Set<string>();
+    const walk = (node: unknown) => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      const desc = obj.contentDescriptor as Record<string, unknown> | undefined;
+      const ids = desc?.identifiers as Record<string, unknown> | undefined;
+      const adamId = typeof ids?.storeAdamID === 'string' ? ids.storeAdamID : '';
+      const kind = typeof desc?.kind === 'string' ? desc.kind : '';
+      if (
+        adamId &&
+        /^\d+$/.test(adamId) &&
+        (!kind || kind === 'song') &&
+        obj.showExplicitBadge === true &&
+        !seen.has(adamId)
+      ) {
+        seen.add(adamId);
+        explicitIds.push(adamId);
+      }
+      for (const val of Object.values(obj)) {
+        walk(val);
+      }
+    };
+    walk(data);
+
+    if (explicitIds.length === 0) return [];
+    const lookupRes = await fetchRawResponse<{ results?: ItunesTrackResult[] }>(
+      `https://itunes.apple.com/lookup?id=${explicitIds.slice(0, 8).join(',')}`,
+      { timeoutMs: 5000 },
+    );
+    if (!lookupRes.ok || !Array.isArray(lookupRes.data?.results)) return [];
+    return lookupRes.data.results;
+  } catch {
+    return [];
+  }
 }
 
 function parseCustomQueryParts(customQuery?: string): { qTitle: string; qArtist: string } {
@@ -567,11 +916,11 @@ async function queryBetterLyricsTtml(params: {
   } else {
     attempts.push({
       s: title,
-      a: unknownArtist ? '' : artist,
+      a: unknownArtist ? '' : primaryArtist || artist,
       al: unknownAlbum ? '' : album || '',
       d: durationSec,
     });
-    if (cleanTitle && (cleanTitle !== title || primaryArtist !== artist)) {
+    if (cleanTitle && (cleanTitle !== title || primaryArtist !== artist || (!unknownAlbum && album))) {
       attempts.push({
         s: cleanTitle,
         a: primaryArtist,
@@ -581,6 +930,8 @@ async function queryBetterLyricsTtml(params: {
     }
   }
 
+  let lastReason: string | null = null;
+
   for (const attempt of attempts) {
     if (!attempt.s) continue;
     const qs = new URLSearchParams();
@@ -589,37 +940,69 @@ async function queryBetterLyricsTtml(params: {
     if (attempt.al) qs.set('al', attempt.al);
     if (attempt.d > 0) qs.set('d', String(attempt.d));
 
-    const res = await fetchJsonResponse<BoiduApiResponse>(
-      `https://betterlyrics.org{qs.toString()}`,
-      { forceRefresh },
-    );
+    const directEndpoints = [
+      `https://lyrics-api.boidu.dev/getLyrics?${qs.toString()}`,
+      `https://lyrics-api.boidu.dev/ttml/getLyrics?${qs.toString()}`,
+    ];
 
-    if (res.ok && typeof res.data?.ttml === 'string' && isTtmlText(res.data.ttml)) {
-      const slug = normalizeLyricQueryString(`${attempt.s}-${attempt.a}`, true) || 'track';
-      const maskedCount = countMaskedProfanity(res.data.ttml);
-      return {
-        id: `betterlyrics:${slug}:${attempt.d}`,
-        source: 'betterlyrics',
-        rawLyricFile: `boidu-${slug}-${attempt.d || 'na'}.ttml`,
-        title: attempt.s,
-        artists: attempt.a ? [attempt.a] : [],
-        album: attempt.al || undefined,
-        duration: attempt.d > 0 ? attempt.d : undefined,
-        durationDiffSec: attempt.d > 0 ? 0 : undefined,
-        matchType: attempt.d > 0 && attempt.a ? 'title+artist+duration' : attempt.a ? 'title+artist' : 'query',
-        trackExplicitness: maskedCount === 0 ? 'explicit' : 'cleaned',
-        hasWordSync: true,
-        isSynced: true,
-        score: maskedCount === 0 ? 600 : 470 - Math.min(80, maskedCount * 10),
-        inlineTtml: res.data.ttml,
-      };
-    }
+    for (const endpoint of directEndpoints) {
+      let res: { status: number; ok: boolean; data: unknown; rawText: string } | null = null;
+      try {
+        res = await fetchRawResponse(endpoint, { forceRefresh });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        lastReason = errMsg;
+        // Web preview fallback to Express proxy if direct browser request hits CORS
+        if (isWebHttpHost() && !getCapacitorHttp() && endpoint.includes('/getLyrics?')) {
+          try {
+            res = await fetchRawResponse(`/api/lyrics/boidu?${qs.toString()}`, { forceRefresh });
+          } catch (proxyErr) {
+            lastReason = proxyErr instanceof Error ? proxyErr.message : errMsg;
+            res = null;
+          }
+        }
+      }
 
-    if (res.status >= 500) {
-      throw new Error(res.data?.error || `BetterLyrics proxy HTTP ${res.status}`);
+      if (!res) continue;
+
+      const extracted = extractTtmlFromUpstreamResponse(res.rawText, res.data);
+      if (res.ok && extracted.ttml) {
+        const slug = normalizeLyricQueryString(`${attempt.s}-${attempt.a}`, true) || 'track';
+        const maskedCount = countMaskedProfanity(extracted.ttml);
+        return {
+          id: `betterlyrics:${slug}:${attempt.d}`,
+          source: 'betterlyrics',
+          rawLyricFile: `boidu-${slug}-${attempt.d || 'na'}.ttml`,
+          title: attempt.s,
+          artists: attempt.a ? [attempt.a] : [],
+          album: attempt.al || undefined,
+          duration: attempt.d > 0 ? attempt.d : undefined,
+          durationDiffSec: attempt.d > 0 ? 0 : undefined,
+          matchType:
+            attempt.d > 0 && attempt.a
+              ? 'title+artist+duration'
+              : attempt.a
+                ? 'title+artist'
+                : 'query',
+          trackExplicitness: maskedCount === 0 ? 'explicit' : 'cleaned',
+          hasWordSync: true,
+          isSynced: true,
+          score: maskedCount === 0 ? 600 : 470 - Math.min(80, maskedCount * 10),
+          inlineTtml: extracted.ttml,
+        };
+      }
+
+      const apiReason = extracted.errorMessage || `HTTP ${res.status || 'network error'}`;
+      lastReason = apiReason;
+
+      // If /getLyrics explicitly returned 401 (API key required) or 404, no need to spam /ttml/getLyrics
+      if (res.status === 401) break;
     }
   }
 
+  if (lastReason) {
+    throw new Error(lastReason);
+  }
   return null;
 }
 
@@ -637,61 +1020,120 @@ async function queryPaxsenixTtml(params: {
   const unknownAlbum = isUnknownMeta(album, 'album');
   const primaryArtist = unknownArtist ? '' : extractPrimaryArtist(artist);
 
-  const qs = new URLSearchParams();
-  if (customQuery?.trim()) {
-    qs.set('q', customQuery.trim());
-    const { qTitle, qArtist } = parseCustomQueryParts(customQuery);
-    if (qTitle) qs.set('title', qTitle);
-    if (qArtist) qs.set('artist', qArtist);
-  } else {
-    qs.set('title', cleanTitle);
-    if (primaryArtist) qs.set('artist', primaryArtist);
-    if (!unknownAlbum && album) qs.set('album', album);
-  }
-  if (durationSec > 0) qs.set('duration', String(durationSec));
+  const searchTerm =
+    customQuery?.trim() || [cleanTitle, primaryArtist].filter(Boolean).join(' ');
+  if (!searchTerm) return null;
 
-  const res = await fetchJsonResponse<PaxsenixApiResponse>(
-    `https://paxsenix.biz.id{qs.toString()}`,
-    { forceRefresh },
-  );
+  const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&limit=10`;
+  const itunesRes = await fetchRawResponse<{ results?: ItunesTrackResult[] }>(itunesUrl, {
+    forceRefresh,
+  });
 
-  if (res.ok && typeof res.data?.ttml === 'string' && isTtmlText(res.data.ttml)) {
-    const m = res.data.match || res.data;
-    const diff =
-      durationSec > 0 && m?.durationSec
-        ? Math.abs(Math.round(m.durationSec) - durationSec)
-        : undefined;
-    const maskedCount = countMaskedProfanity(res.data.ttml);
-    const isExplicit = m?.trackExplicitness === 'explicit' && maskedCount === 0;
-    const explicitBonus = isExplicit ? 160 : maskedCount === 0 ? 80 : -Math.min(80, maskedCount * 10);
-    return {
-      id: `paxsenix:${m?.id || durationSec}`,
-      source: 'paxsenix',
-      platformId: m?.id,
-      rawLyricFile: `paxsenix-${m?.id || durationSec || 'track'}.ttml`,
-      title: m?.title || cleanTitle,
-      artists: m?.artist ? [m.artist] : primaryArtist ? [primaryArtist] : [],
-      album: m?.album || (!unknownAlbum ? album : undefined),
-      duration: m?.durationSec,
-      durationDiffSec: diff,
-      matchType:
-        diff !== undefined && diff <= 3 && (m?.artist || primaryArtist)
-          ? 'title+artist+duration'
-          : customQuery
-            ? 'query'
-            : 'title+artist',
-      trackExplicitness: m?.trackExplicitness,
-      hasWordSync: true,
-      isSynced: true,
-      score: 520 + explicitBonus - (diff ?? 0) * 5,
-      inlineTtml: res.data.ttml,
-    };
+  if (!itunesRes.ok) {
+    throw new Error(`Apple Music search HTTP ${itunesRes.status}`);
   }
 
-  if (res.status >= 500) {
-    throw new Error(res.data?.error || `Paxsenix proxy HTTP ${res.status}`);
+  let items = Array.isArray(itunesRes.data?.results) ? itunesRes.data.results : [];
+  const hasExplicitInItunes = items.some((x) => x.trackExplicitness === 'explicit');
+  if (!hasExplicitInItunes) {
+    const discoveredExplicit = await discoverExplicitAppleMusicTracks(searchTerm);
+    if (discoveredExplicit.length > 0) {
+      const seenIds = new Set(items.map((x) => x.trackId).filter(Boolean));
+      items = [...discoveredExplicit.filter((x) => x.trackId && !seenIds.has(x.trackId)), ...items];
+    }
   }
 
+  const rankedTracks = items
+    .map((item) => ({
+      id: item.trackId ? String(item.trackId) : '',
+      title: item.trackName?.trim() || '',
+      artist: item.artistName?.trim() || '',
+      album: item.collectionName?.trim() || undefined,
+      durationSec:
+        typeof item.trackTimeMillis === 'number' && item.trackTimeMillis > 0
+          ? Math.round(item.trackTimeMillis / 1000)
+          : undefined,
+      trackExplicitness: item.trackExplicitness,
+      score: scoreItunesCandidate(
+        item,
+        cleanTitle,
+        primaryArtist,
+        !unknownAlbum && album ? album : '',
+        durationSec,
+        customQuery || '',
+      ),
+    }))
+    .filter((c) => Boolean(c.id) && c.score > 20)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  if (rankedTracks.length === 0) {
+    throw new Error('No matching Apple Music ID found');
+  }
+
+  let lastReason: string | null = null;
+  for (const candidate of rankedTracks.slice(0, 2)) {
+    const paxEndpoints = [
+      `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}&ttml=true`,
+      `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}`,
+    ];
+
+    for (const paxUrl of paxEndpoints) {
+      try {
+        const res = await fetchRawResponse(paxUrl, { forceRefresh });
+        const extracted = extractTtmlFromUpstreamResponse(res.rawText, res.data);
+
+        if (res.ok && extracted.ttml) {
+          const diff =
+            durationSec > 0 && candidate.durationSec
+              ? Math.abs(Math.round(candidate.durationSec) - durationSec)
+              : undefined;
+          const maskedCount = countMaskedProfanity(extracted.ttml);
+          const isExplicit = candidate.trackExplicitness === 'explicit' && maskedCount === 0;
+          const explicitBonus = isExplicit
+            ? 160
+            : maskedCount === 0
+              ? 80
+              : -Math.min(80, maskedCount * 10);
+
+          return {
+            id: `paxsenix:${candidate.id}`,
+            source: 'paxsenix',
+            platformId: candidate.id,
+            rawLyricFile: `paxsenix-${candidate.id}.ttml`,
+            title: candidate.title || cleanTitle,
+            artists: candidate.artist
+              ? [candidate.artist]
+              : primaryArtist
+                ? [primaryArtist]
+                : [],
+            album: candidate.album || (!unknownAlbum ? album : undefined),
+            duration: candidate.durationSec,
+            durationDiffSec: diff,
+            matchType:
+              diff !== undefined && diff <= 3 && (candidate.artist || primaryArtist)
+                ? 'title+artist+duration'
+                : customQuery
+                  ? 'query'
+                  : 'title+artist',
+            trackExplicitness: candidate.trackExplicitness,
+            hasWordSync: true,
+            isSynced: true,
+            score: 520 + explicitBonus - (diff ?? 0) * 5,
+            inlineTtml: extracted.ttml,
+          };
+        }
+
+        lastReason = extracted.errorMessage || `HTTP ${res.status || 'network error'}`;
+      } catch (err) {
+        lastReason = err instanceof Error ? err.message : String(err);
+      }
+    }
+  }
+
+  if (lastReason) {
+    throw new Error(lastReason);
+  }
   return null;
 }
 
@@ -792,7 +1234,7 @@ async function queryLrclibPipeline(params: {
   const candidates: OnlineTtmlCandidate[] = [];
   const seenIds = new Set<number>();
 
-  // 2A. Exact lookup via /api/get?track_name={title}&artist_name={artist}&duration={duration}
+  // Exact lookup via /api/get?track_name={title}&artist_name={artist}&duration={duration}
   if (!customQuery?.trim() && cleanTitle && primaryArtist && durationSec >= 1 && durationSec <= 3600) {
     const getAttempts: Array<{ track: string; artist: string }> = [{ track: title, artist }];
     if (cleanTitle !== title || primaryArtist !== artist) {
@@ -809,7 +1251,7 @@ async function queryLrclibPipeline(params: {
         qs.set('album_name', album);
       }
 
-      const getRes = await fetchJsonResponse<LrclibItem>(
+      const getRes = await fetchRawResponse<LrclibItem>(
         `${LRCLIB_GET_URL}?${qs.toString()}`,
         { timeoutMs: 8000, forceRefresh },
       );
@@ -828,10 +1270,9 @@ async function queryLrclibPipeline(params: {
         }
       }
 
-      // If album_name caused strict 404, retry without album_name
       if (!getRes.ok && getRes.status === 404 && qs.has('album_name')) {
         qs.delete('album_name');
-        const retryRes = await fetchJsonResponse<LrclibItem>(
+        const retryRes = await fetchRawResponse<LrclibItem>(
           `${LRCLIB_GET_URL}?${qs.toString()}`,
           { timeoutMs: 8000, forceRefresh },
         );
@@ -852,12 +1293,12 @@ async function queryLrclibPipeline(params: {
     }
   }
 
-  // 2B. Fallback (or alternatives) via /api/search?q={title} {artist} ranked by closest duration
+  // Fallback (or alternatives) via /api/search?q={title} {artist}
   const exactAlreadySynced = candidates.some((c) => c.hasWordSync || c.isSynced);
   if (!exactAlreadySynced || customQuery?.trim()) {
     const q = customQuery?.trim() || [cleanTitle, primaryArtist].filter(Boolean).join(' ');
     if (q) {
-      const searchRes = await fetchJsonResponse<LrclibItem[]>(
+      const searchRes = await fetchRawResponse<LrclibItem[]>(
         `${LRCLIB_SEARCH_URL}?q=${encodeURIComponent(q)}`,
         { timeoutMs: 8000, forceRefresh },
       );
@@ -893,10 +1334,10 @@ async function queryLrclibPipeline(params: {
 }
 
 /**
- * Multi-source online lyrics pipeline matching by title, artist, and exact duration:
- * 1. Apple Music TTML via BetterLyrics (boidu.dev) & Paxsenix (paxsenix.org)
- * 2. LRCLIB fallback (/api/get exact duration -> /api/search ranked by closest duration,
- *    parsing lyricsfile when hasWordSync is true, or syncedLyrics LRC timestamps otherwise)
+ * Standalone multi-source online lyrics pipeline:
+ * 1. BetterLyrics (`lyrics-api.boidu.dev`) primary Apple Music TTML
+ * 2. Paxsenix (`lyrics.paxsenix.org`) secondary Apple Music TTML (via iTunes Search ID)
+ * 3. LRCLIB synced/plain fallback
  */
 export async function searchOnlineTtmlMatches(params: {
   title: string;
@@ -925,6 +1366,7 @@ export async function searchOnlineTtmlMatches(params: {
       : 0;
 
   const errors: string[] = [];
+  const appleErrors: string[] = [];
   const matches: OnlineTtmlCandidate[] = [];
   const emitStatus = (msg: string) => onStatus?.(msg);
 
@@ -939,11 +1381,11 @@ export async function searchOnlineTtmlMatches(params: {
     };
   }
 
-  // 1A. Explicit Apple Music TTML via iTunes Search (trackExplicitness === 'explicit') + Paxsenix
-  emitStatus('Searching Apple Music Explicit TTML (iTunes + Paxsenix)...');
-  let paxMatch: OnlineTtmlCandidate | null = null;
+  // 1. BetterLyrics Primary (lyrics-api.boidu.dev)
+  emitStatus('Searching Apple Music TTML (BetterLyrics)...');
+  let boiduMatch: OnlineTtmlCandidate | null = null;
   try {
-    paxMatch = await queryPaxsenixTtml({
+    boiduMatch = await queryBetterLyricsTtml({
       title,
       artist,
       album,
@@ -951,30 +1393,33 @@ export async function searchOnlineTtmlMatches(params: {
       customQuery,
       forceRefresh,
     });
-    if (paxMatch) {
-      matches.push(paxMatch);
+    if (boiduMatch) {
+      matches.push(boiduMatch);
+    } else {
+      const reason = 'BetterLyrics: No TTML returned';
+      appleErrors.push(reason);
+      errors.push(reason);
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    errors.push(`Paxsenix: ${msg}`);
-    console.warn('[OnlineLyrics] Paxsenix failed:', err);
+    const reason = `BetterLyrics: ${msg}`;
+    appleErrors.push(reason);
+    errors.push(reason);
   }
 
-  const paxIsExplicitUncensored = Boolean(
-    paxMatch &&
-      paxMatch.inlineTtml &&
-      (paxMatch.trackExplicitness === 'explicit' || countMaskedProfanity(paxMatch.inlineTtml) === 0),
+  const boiduUncensored = Boolean(
+    boiduMatch && boiduMatch.inlineTtml && countMaskedProfanity(boiduMatch.inlineTtml) === 0,
   );
 
-  // 1B. Fallback to BetterLyrics (lyrics-api.boidu.dev) if Paxsenix missed, returned censored text, or alternatives requested
-  if (!paxIsExplicitUncensored || includeAlternatives) {
+  // 2. Paxsenix Fallback (itunes.apple.com -> lyrics.paxsenix.org/apple-music/lyrics)
+  if (!boiduUncensored || includeAlternatives) {
     emitStatus(
-      paxMatch
-        ? 'Checking BetterLyrics Apple Music TTML...'
-        : 'Searching Apple Music TTML (BetterLyrics fallback)...',
+      boiduMatch
+        ? 'Checking Paxsenix Apple Music TTML...'
+        : 'BetterLyrics missed · Checking Paxsenix Apple Music TTML...',
     );
     try {
-      const boiduMatch = await queryBetterLyricsTtml({
+      const paxMatch = await queryPaxsenixTtml({
         title,
         artist,
         album,
@@ -982,24 +1427,29 @@ export async function searchOnlineTtmlMatches(params: {
         customQuery,
         forceRefresh,
       });
-      if (boiduMatch) {
-        matches.push(boiduMatch);
+      if (paxMatch) {
+        matches.push(paxMatch);
+      } else {
+        const reason = 'Paxsenix: No TTML returned';
+        appleErrors.push(reason);
+        errors.push(reason);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      errors.push(`BetterLyrics: ${msg}`);
-      console.warn('[OnlineLyrics] BetterLyrics failed:', err);
+      const reason = `Paxsenix: ${msg}`;
+      appleErrors.push(reason);
+      errors.push(reason);
     }
   }
 
   const foundAppleTtml = matches.length > 0;
 
-  // 2. LRCLIB fallback if no Apple Music TTML found (or to gather manual alternatives)
+  // 3. LRCLIB Fallback if no Apple Music TTML found (or to gather manual alternatives)
   if (!foundAppleTtml || includeAlternatives) {
     emitStatus(
       foundAppleTtml
-        ? 'Found Apple Music TTML · Checking LRCLIB alternatives...'
-        : 'No Apple Music TTML found · Checking LRCLIB...',
+        ? 'Apple Music TTML ready · Checking LRCLIB alternatives...'
+        : `No Apple Music TTML (${appleErrors.join(' · ')}) · Falling back to LRCLIB...`,
     );
     try {
       const lrclibMatches = await queryLrclibPipeline({
@@ -1014,7 +1464,6 @@ export async function searchOnlineTtmlMatches(params: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       errors.push(`LRCLIB: ${msg}`);
-      console.warn('[OnlineLyrics] LRCLIB failed:', err);
     }
   }
 
@@ -1026,7 +1475,7 @@ export async function searchOnlineTtmlMatches(params: {
   });
 
   if (matches.length === 0 && errors.length > 0) {
-    const errMsg = errors[0];
+    const errMsg = `No lyrics found (${errors.join(' · ')})`;
     emitStatus(errMsg);
     return {
       status: 'error',
@@ -1038,11 +1487,11 @@ export async function searchOnlineTtmlMatches(params: {
 
   const summary =
     matches.length > 0
-      ? matches[0].source === 'paxsenix'
-        ? `Matched Apple Music${matches[0].trackExplicitness === 'explicit' ? ' Explicit' : ''} TTML (Paxsenix)${matches.length > 1 ? ` + ${matches.length - 1} alternatives` : ''}`
-        : matches[0].source === 'betterlyrics'
-          ? `Matched Apple Music${matches[0].trackExplicitness === 'explicit' ? ' Explicit' : ''} TTML (BetterLyrics)${matches.length > 1 ? ` + ${matches.length - 1} alternatives` : ''}`
-          : `Found ${matches.length} LRCLIB ${matches.length === 1 ? 'match' : 'matches'}`
+      ? matches[0].source === 'betterlyrics'
+        ? `Apple Music TTML succeeded (BetterLyrics)${matches.length > 1 ? ` · +${matches.length - 1} alternatives` : ''}`
+        : matches[0].source === 'paxsenix'
+          ? `Apple Music${matches[0].trackExplicitness === 'explicit' ? ' Explicit' : ''} TTML succeeded (Paxsenix)${matches.length > 1 ? ` · +${matches.length - 1} alternatives` : ''}`
+          : `Fell back to LRCLIB (${appleErrors.join(' · ') || 'No Apple Music TTML match'}) · ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`
       : 'No matching lyrics found for this track and duration.';
 
   emitStatus(summary);

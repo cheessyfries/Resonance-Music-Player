@@ -1,5 +1,5 @@
-import { AnimatePresence } from 'motion/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { FavoritesView } from './components/FavoritesView';
 import { type AlbumOrigin, LibraryView } from './components/LibraryView';
 import { LiquidGlassNav } from './components/LiquidGlassNav';
@@ -20,6 +20,7 @@ import {
   type OnlineTtmlCandidate,
   searchOnlineTtmlMatches,
 } from './utils/onlineLyrics';
+import { lockPortraitOrientation } from './utils/orientation';
 import {
   clearAllStoredTracks,
   deletePersistentLyrics,
@@ -146,6 +147,10 @@ export default function App() {
     trackId: string;
     message: string;
   } | null>(null);
+
+  useEffect(() => {
+    void lockPortraitOrientation();
+  }, []);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -374,7 +379,7 @@ export default function App() {
 
         let lyricsRaw = sidecarParsed?.lyricsRaw ?? meta.lyricsRaw;
         let syncedLyrics = sidecarParsed?.syncedLyrics ?? meta.syncedLyrics;
-        let lyricsSource = sidecarParsed
+        let lyricsSource: Track['lyricsSource'] = sidecarParsed
           ? sidecar?.ext === 'ttml' || sidecarParsed.format === 'ttml'
             ? 'ttml'
             : 'lrc'
@@ -506,7 +511,7 @@ export default function App() {
       trackId: string,
       lyricsRaw: string,
       syncedLyrics: LyricLine[] | undefined,
-      source: 'lrc' | 'ttml' | 'manual',
+      source: 'lrc' | 'ttml' | 'manual' | 'embedded',
       lyricsOffsetMs?: number,
       rawLyricFile?: string,
     ) => {
@@ -580,8 +585,11 @@ export default function App() {
   const handlePlayFromList = useCallback(
     (track: Track, queueIds?: string[], originAlbum?: AlbumOrigin | null) => {
       setPlaybackOriginAlbum(originAlbum ?? null);
+      setActiveTab('playing');
       if (track.id === engine.currentTrackId) {
-        void engine.togglePlay();
+        if (!engine.isPlaying) {
+          void engine.togglePlay();
+        }
         return;
       }
       void engine.playTrack(track.id, queueIds, true);
@@ -916,170 +924,202 @@ export default function App() {
       />
 
       {/* Main Content */}
-      <main className="min-h-screen">
+      <main className="min-h-[100dvh]">
         {!isLoaded ? (
-          <div className="min-h-screen flex items-center justify-center text-xs font-mono text-white/40">
+          <div className="min-h-[100dvh] flex items-center justify-center text-xs font-mono text-white/40">
             Loading device library…
           </div>
         ) : (
-          <>
+          <AnimatePresence mode="wait">
             {activeTab === 'library' && (
-              <LibraryView
-                tracks={tracks}
-                currentTrackId={engine.currentTrackId}
-                isPlaying={engine.isPlaying}
-                isImporting={isImporting}
-                importStatus={importStatus}
-                selectedAlbumKey={selectedAlbumKey}
-                onSelectAlbumKey={setSelectedAlbumKey}
-                onPlayTrack={handlePlayFromList}
-                onToggleFavorite={handleToggleFavorite}
-                onOpenTrackOptions={(track, queueIds, originAlbum) =>
-                  setOptionsTarget({ track, queueIds, originAlbum })
-                }
-                onImportFilesClick={() => fileInputRef.current?.click()}
-                onImportFolderClick={() => folderInputRef.current?.click()}
-              />
+              <motion.div
+                key="library"
+                initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.985 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <LibraryView
+                  tracks={tracks}
+                  currentTrackId={engine.currentTrackId}
+                  isPlaying={engine.isPlaying}
+                  isImporting={isImporting}
+                  importStatus={importStatus}
+                  selectedAlbumKey={selectedAlbumKey}
+                  onSelectAlbumKey={setSelectedAlbumKey}
+                  onPlayTrack={handlePlayFromList}
+                  onToggleFavorite={handleToggleFavorite}
+                  onOpenTrackOptions={(track, queueIds, originAlbum) =>
+                    setOptionsTarget({ track, queueIds, originAlbum })
+                  }
+                  onImportFilesClick={() => fileInputRef.current?.click()}
+                  onImportFolderClick={() => folderInputRef.current?.click()}
+                />
+              </motion.div>
             )}
 
             {activeTab === 'favorites' && (
-              <FavoritesView
-                tracks={allTracks}
-                currentTrackId={engine.currentTrackId}
-                isPlaying={engine.isPlaying}
-                onPlayTrack={(track, queueIds) => handlePlayFromList(track, queueIds, null)}
-                onToggleFavorite={handleToggleFavorite}
-                onOpenTrackOptions={(track, queueIds) =>
-                  setOptionsTarget({ track, queueIds, originAlbum: null })
-                }
-              />
+              <motion.div
+                key="favorites"
+                initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.985 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <FavoritesView
+                  tracks={allTracks}
+                  currentTrackId={engine.currentTrackId}
+                  isPlaying={engine.isPlaying}
+                  onPlayTrack={(track, queueIds) => handlePlayFromList(track, queueIds, null)}
+                  onToggleFavorite={handleToggleFavorite}
+                  onOpenTrackOptions={(track, queueIds) =>
+                    setOptionsTarget({ track, queueIds, originAlbum: null })
+                  }
+                />
+              </motion.div>
             )}
 
             {activeTab === 'playing' && (
-              <NowPlayingView
-                track={engine.currentTrack}
-                isPlaying={engine.isPlaying}
-                currentTime={engine.currentTime}
-                duration={engine.duration}
-                shuffle={engine.shuffle}
-                eqEnabled={engine.eqEnabled}
-                eqGains={engine.eqGains}
-                skipIntervalSeconds={skipIntervalSeconds}
-                lyricsOffsetMs={lyricsOffsetMs}
-                wordSyncEnabled={wordSyncEnabled}
-                playbackError={engine.playbackError}
-                airPlayAvailable={engine.airPlayAvailable}
-                isAirPlayActive={engine.isAirPlayActive}
-                isSearchingOnlineLyrics={
-                  Boolean(engine.currentTrack) &&
-                  searchingLyricsTrackId === engine.currentTrack?.id
-                }
-                loadingOnlineFile={loadingOnlineFile}
-                onlineMatches={
-                  engine.currentTrack ? onlineMatchesByTrack[engine.currentTrack.id] ?? [] : []
-                }
-                activeOnlineFile={
-                  engine.currentTrack ? activeOnlineFileByTrack[engine.currentTrack.id] : undefined
-                }
-                onlineErrorLogs={
-                  engine.currentTrack ? onlineErrorLogsByTrack[engine.currentTrack.id] ?? [] : []
-                }
-                onlineLyricsMessage={
-                  engine.currentTrack && onlineLyricsStatus?.trackId === engine.currentTrack.id
-                    ? onlineLyricsStatus.message
-                    : null
-                }
-                getPlaybackSnapshot={engine.getPlaybackSnapshot}
-                onTogglePlay={() => void engine.togglePlay()}
-                onNext={engine.next}
-                onPrev={engine.prev}
-                onSeek={engine.seek}
-                onSkipBy={engine.skipBy}
-                onToggleShuffle={engine.toggleShuffle}
-                onToggleFavorite={handleToggleFavorite}
-                onUpdateEqGains={engine.updateEqGains}
-                onToggleEqEnabled={engine.toggleEqEnabled}
-                onOpenAirPlay={engine.openAirPlayPicker}
-                onSaveLyrics={handleSaveLyrics}
-                onSearchOnlineLyrics={(customQuery) => {
-                  if (engine.currentTrack) {
-                    const existingMatches = onlineMatchesByTrack[engine.currentTrack.id];
-                    void handleSearchOnlineLyrics(engine.currentTrack, {
-                      isAuto: false,
-                      customQuery,
-                      forceRefresh:
-                        Boolean(existingMatches) &&
-                        !customQuery &&
-                        (typeof navigator === 'undefined' || navigator.onLine !== false),
-                    });
+              <motion.div
+                key="playing"
+                initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.985 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <NowPlayingView
+                  track={engine.currentTrack}
+                  isPlaying={engine.isPlaying}
+                  currentTime={engine.currentTime}
+                  duration={engine.duration}
+                  shuffle={engine.shuffle}
+                  eqEnabled={engine.eqEnabled}
+                  eqGains={engine.eqGains}
+                  skipIntervalSeconds={skipIntervalSeconds}
+                  lyricsOffsetMs={lyricsOffsetMs}
+                  wordSyncEnabled={wordSyncEnabled}
+                  playbackError={engine.playbackError}
+                  airPlayAvailable={engine.airPlayAvailable}
+                  isAirPlayActive={engine.isAirPlayActive}
+                  isSearchingOnlineLyrics={
+                    Boolean(engine.currentTrack) &&
+                    searchingLyricsTrackId === engine.currentTrack?.id
                   }
-                }}
-                onSelectOnlineMatch={(candidate) => {
-                  if (engine.currentTrack) {
-                    void handleSelectOnlineMatch(engine.currentTrack, candidate, {
-                      isAuto: false,
-                      forceRefresh: false,
-                    });
+                  loadingOnlineFile={loadingOnlineFile}
+                  onlineMatches={
+                    engine.currentTrack ? onlineMatchesByTrack[engine.currentTrack.id] ?? [] : []
                   }
-                }}
-                onClearOnlineErrorLogs={() => {
-                  if (engine.currentTrack) {
-                    const id = engine.currentTrack.id;
-                    setOnlineErrorLogsByTrack((prev) => {
-                      const next = { ...prev };
-                      delete next[id];
-                      return next;
-                    });
+                  activeOnlineFile={
+                    engine.currentTrack ? activeOnlineFileByTrack[engine.currentTrack.id] : undefined
                   }
-                }}
-                onDismissOnlineLyricsMessage={() => setOnlineLyricsStatus(null)}
-                onChangeLyricsOffset={handleChangeLyricsOffset}
-                backLabel={playbackOriginAlbum?.name}
-                onBack={() => {
-                  setSelectedAlbumKey(playbackOriginAlbum ? playbackOriginAlbum.key : null);
-                  setActiveTab('library');
-                }}
-              />
+                  onlineErrorLogs={
+                    engine.currentTrack ? onlineErrorLogsByTrack[engine.currentTrack.id] ?? [] : []
+                  }
+                  onlineLyricsMessage={
+                    engine.currentTrack && onlineLyricsStatus?.trackId === engine.currentTrack.id
+                      ? onlineLyricsStatus.message
+                      : null
+                  }
+                  getPlaybackSnapshot={engine.getPlaybackSnapshot}
+                  onTogglePlay={() => void engine.togglePlay()}
+                  onNext={engine.next}
+                  onPrev={engine.prev}
+                  onSeek={engine.seek}
+                  onSkipBy={engine.skipBy}
+                  onToggleShuffle={engine.toggleShuffle}
+                  onToggleFavorite={handleToggleFavorite}
+                  onUpdateEqGains={engine.updateEqGains}
+                  onToggleEqEnabled={engine.toggleEqEnabled}
+                  onOpenAirPlay={engine.openAirPlayPicker}
+                  onSaveLyrics={handleSaveLyrics}
+                  onSearchOnlineLyrics={(customQuery) => {
+                    if (engine.currentTrack) {
+                      const existingMatches = onlineMatchesByTrack[engine.currentTrack.id];
+                      void handleSearchOnlineLyrics(engine.currentTrack, {
+                        isAuto: false,
+                        customQuery,
+                        forceRefresh:
+                          Boolean(existingMatches) &&
+                          !customQuery &&
+                          (typeof navigator === 'undefined' || navigator.onLine !== false),
+                      });
+                    }
+                  }}
+                  onSelectOnlineMatch={(candidate) => {
+                    if (engine.currentTrack) {
+                      void handleSelectOnlineMatch(engine.currentTrack, candidate, {
+                        isAuto: false,
+                        forceRefresh: false,
+                      });
+                    }
+                  }}
+                  onClearOnlineErrorLogs={() => {
+                    if (engine.currentTrack) {
+                      const id = engine.currentTrack.id;
+                      setOnlineErrorLogsByTrack((prev) => {
+                        const next = { ...prev };
+                        delete next[id];
+                        return next;
+                      });
+                    }
+                  }}
+                  onDismissOnlineLyricsMessage={() => setOnlineLyricsStatus(null)}
+                  onChangeLyricsOffset={handleChangeLyricsOffset}
+                  backLabel={playbackOriginAlbum?.name}
+                  onBack={() => {
+                    setSelectedAlbumKey(playbackOriginAlbum ? playbackOriginAlbum.key : null);
+                    setActiveTab('library');
+                  }}
+                />
+              </motion.div>
             )}
 
             {activeTab === 'settings' && (
-              <SettingsView
-                tracks={tracks}
-                gaplessPlayback={gaplessPlayback}
-                crossfadeSeconds={crossfadeSeconds}
-                skipIntervalSeconds={skipIntervalSeconds}
-                lyricsOffsetMs={lyricsOffsetMs}
-                wordSyncEnabled={wordSyncEnabled}
-                onToggleGapless={() => {
-                  setGaplessPlayback((prev) => {
-                    const nextVal = !prev;
-                    handlePreferencesChange({ gaplessPlayback: nextVal });
-                    return nextVal;
-                  });
-                }}
-                onChangeCrossfade={(sec) => {
-                  setCrossfadeSeconds(sec);
-                  handlePreferencesChange({ crossfadeSeconds: sec });
-                }}
-                onChangeSkipInterval={(sec) => {
-                  setSkipIntervalSeconds(sec);
-                  handlePreferencesChange({ skipIntervalSeconds: sec });
-                }}
-                onChangeLyricsOffset={(ms) => {
-                  setLyricsOffsetMs(ms);
-                  handlePreferencesChange({ lyricsOffsetMs: ms });
-                }}
-                onToggleWordSync={() => {
-                  setWordSyncEnabled((prev) => {
-                    const nextVal = !prev;
-                    handlePreferencesChange({ wordSyncEnabled: nextVal });
-                    return nextVal;
-                  });
-                }}
-                onClearLibrary={handleClearLibrary}
-              />
+              <motion.div
+                key="settings"
+                initial={{ opacity: 0, y: 6, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 6, scale: 0.985 }}
+                transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <SettingsView
+                  tracks={tracks}
+                  gaplessPlayback={gaplessPlayback}
+                  crossfadeSeconds={crossfadeSeconds}
+                  skipIntervalSeconds={skipIntervalSeconds}
+                  lyricsOffsetMs={lyricsOffsetMs}
+                  wordSyncEnabled={wordSyncEnabled}
+                  onToggleGapless={() => {
+                    setGaplessPlayback((prev) => {
+                      const nextVal = !prev;
+                      handlePreferencesChange({ gaplessPlayback: nextVal });
+                      return nextVal;
+                    });
+                  }}
+                  onChangeCrossfade={(sec) => {
+                    setCrossfadeSeconds(sec);
+                    handlePreferencesChange({ crossfadeSeconds: sec });
+                  }}
+                  onChangeSkipInterval={(sec) => {
+                    setSkipIntervalSeconds(sec);
+                    handlePreferencesChange({ skipIntervalSeconds: sec });
+                  }}
+                  onChangeLyricsOffset={(ms) => {
+                    setLyricsOffsetMs(ms);
+                    handlePreferencesChange({ lyricsOffsetMs: ms });
+                  }}
+                  onToggleWordSync={() => {
+                    setWordSyncEnabled((prev) => {
+                      const nextVal = !prev;
+                      handlePreferencesChange({ wordSyncEnabled: nextVal });
+                      return nextVal;
+                    });
+                  }}
+                  onClearLibrary={handleClearLibrary}
+                />
+              </motion.div>
             )}
-          </>
+          </AnimatePresence>
         )}
       </main>
 

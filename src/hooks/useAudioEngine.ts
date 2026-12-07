@@ -32,8 +32,49 @@ function needsWebAudioEq(enabled: boolean, gains: EqBandGains): boolean {
 }
 
 function inferImageMimeFromUrl(url: string): string {
+  if (url.startsWith('data:image/png')) return 'image/png';
   const match = url.match(/^data:(image\/[a-zA-Z0-9+.-]+);/);
-  return match ? match[1] : 'image/jpeg';
+  return match ? match[1] : 'image/png';
+}
+
+async function convertArtworkUrlToDataUrl(url: string): Promise<string | null> {
+  if (!url) return null;
+  if (url.startsWith('data:')) return url;
+
+  if (typeof Image === 'undefined' || typeof document === 'undefined') {
+    return url;
+  }
+
+  return await new Promise<string | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const size = 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(url);
+          return;
+        }
+        const natW = img.naturalWidth || size;
+        const natH = img.naturalHeight || size;
+        const scale = Math.max(size / natW, size / natH);
+        const drawW = natW * scale;
+        const drawH = natH * scale;
+        const dx = (size - drawW) / 2;
+        const dy = (size - drawH) / 2;
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(url);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
 }
 
 function safeSetCurrentTime(deck: HTMLAudioElement | null | undefined, seconds: number): void {
@@ -81,6 +122,7 @@ export function useAudioEngine({
   const deckGainsRef = useRef<[GainNode | null, GainNode | null]>([null, null]);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const blobUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const artworkDataUrlCacheRef = useRef<Map<string, string>>(new Map());
   const recoveryPromisesRef = useRef<Map<string, Promise<string | null>>>(new Map());
   const detectedAlacIdsRef = useRef<Set<string>>(new Set());
   const userPlaybackRequestedRef = useRef<boolean>(false);
@@ -1340,9 +1382,39 @@ export function useAudioEngine({
     });
   }, [onPreferencesChange]);
 
-  // Media Session API for Lock Screen & Background Controls
+  // Media Session API for iOS Lock Screen, Dynamic Island & Control Center
   useEffect(() => {
     if (!('mediaSession' in navigator)) return;
+    let cancelled = false;
+
+    const applyMetadata = (resolvedArtworkUrl?: string | null) => {
+      if (cancelled || !currentTrack) return;
+      try {
+        const artwork: MediaImage[] = resolvedArtworkUrl
+          ? [
+              {
+                src: resolvedArtworkUrl,
+                sizes: '512x512',
+                type: inferImageMimeFromUrl(resolvedArtworkUrl),
+              },
+            ]
+          : [];
+
+        if (typeof MediaMetadata !== 'undefined') {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: currentTrack.title,
+            artist: currentTrack.artist,
+            album: currentTrack.album,
+            artwork,
+          });
+        }
+
+        navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      } catch {
+        // Ignore MediaSession errors on restricted browsers/webviews
+      }
+    };
+
     try {
       if (!currentTrack) {
         navigator.mediaSession.metadata = null;
@@ -1350,29 +1422,36 @@ export function useAudioEngine({
         return;
       }
 
-      const artwork: MediaImage[] = currentTrack.artworkUrl
-        ? [
-            {
-              src: currentTrack.artworkUrl,
-              sizes: '512x512',
-              type: inferImageMimeFromUrl(currentTrack.artworkUrl),
-            },
-          ]
-        : [];
-
-      if (typeof MediaMetadata !== 'undefined') {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: currentTrack.title,
-          artist: currentTrack.artist,
-          album: currentTrack.album,
-          artwork,
-        });
+      const rawArt = currentTrack.artworkUrl;
+      if (!rawArt) {
+        applyMetadata(null);
+      } else if (rawArt.startsWith('data:')) {
+        applyMetadata(rawArt);
+      } else if (rawArt.startsWith('blob:')) {
+        const cached = artworkDataUrlCacheRef.current.get(rawArt);
+        if (cached) {
+          applyMetadata(cached);
+        } else {
+          // Set title/artist immediately, then hydrate canvas PNG data URL for Lock Screen
+          applyMetadata(null);
+          void convertArtworkUrlToDataUrl(rawArt).then((dataUrl) => {
+            if (cancelled) return;
+            if (dataUrl) {
+              artworkDataUrlCacheRef.current.set(rawArt, dataUrl);
+              applyMetadata(dataUrl);
+            }
+          });
+        }
+      } else {
+        applyMetadata(rawArt);
       }
-
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {
       // Ignore MediaSession errors on restricted browsers/webviews
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentTrack, isPlaying]);
 
   useEffect(() => {
@@ -1423,16 +1502,25 @@ export function useAudioEngine({
     if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
     if (!currentTrack || !Number.isFinite(duration) || duration <= 0) return;
 
+    const safePosition = Math.max(0, Math.min(currentTime, duration));
     try {
       navigator.mediaSession.setPositionState({
         duration,
-        playbackRate: 1,
-        position: Math.max(0, Math.min(currentTime, duration)),
+        playbackRate: isPlaying ? 1 : 0,
+        position: safePosition,
       });
     } catch {
-      // Ignore invalid position state transitions
+      try {
+        navigator.mediaSession.setPositionState({
+          duration,
+          playbackRate: 1,
+          position: safePosition,
+        });
+      } catch {
+        // Ignore invalid position state transitions
+      }
     }
-  }, [currentTrack, currentTime, duration]);
+  }, [currentTrack, currentTime, duration, isPlaying]);
 
   const getPlaybackSnapshot = useCallback(() => {
     const activeDeck = decksRef.current[activeDeckIdxRef.current];

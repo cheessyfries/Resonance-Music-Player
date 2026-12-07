@@ -160,18 +160,18 @@ export function NowPlayingView({
 
   if (!track) {
     return (
-      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pt-safe-empty pb-safe-page flex flex-col items-center justify-center text-center min-h-[70vh]">
-        <div className="w-20 h-20 rounded-3xl border border-white/[0.14] flex items-center justify-center mb-6">
+      <div className="h-[100dvh] w-full max-w-5xl mx-auto px-5 sm:px-8 pt-[env(safe-area-inset-top,0px)] pb-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] overflow-hidden flex flex-col items-center justify-center text-center">
+        <div className="w-20 h-20 rounded-3xl border border-white/[0.14] flex items-center justify-center mb-5">
           <Disc3 size={30} strokeWidth={1.25} className="text-white/35" />
         </div>
-        <h1 className="text-xl font-medium text-white">Nothing playing</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-white">Nothing playing</h1>
         <p className="text-sm text-white/45 mt-2 max-w-xs">
           Select a song from your Library to start offline playback.
         </p>
         <button
           type="button"
           onClick={onBack}
-          className="mt-7 min-h-[44px] px-6 rounded-full border border-white/25 text-sm font-medium text-white hover:border-white/70 transition-colors inline-flex items-center gap-2"
+          className="mt-6 min-h-[44px] px-6 rounded-full border border-white/25 text-sm font-medium text-white hover:border-white/70 active:scale-95 transition-all inline-flex items-center gap-2"
         >
           <ArrowLeft size={16} strokeWidth={1.6} />
           <span>{backLabel ? `Back to ${backLabel}` : 'Open Library'}</span>
@@ -185,265 +185,262 @@ export function NowPlayingView({
 
   return (
     <>
-      <div className="w-full max-w-5xl mx-auto px-4 sm:px-8 pb-safe-page">
-        <div className="pt-[max(1.5rem,calc(env(safe-area-inset-top,0px)+0.5rem))] flex items-center justify-between border-b border-white/[0.12] pb-3 mb-6">
+      <div className="h-[100dvh] w-full max-w-5xl mx-auto px-5 sm:px-8 pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] overflow-hidden flex flex-col">
+        {/* Compact Top Bar */}
+        <div className="flex items-center justify-between border-b border-white/[0.10] pb-2 shrink-0">
           <button
             type="button"
             onClick={onBack}
-            className="min-h-[44px] pr-4 rounded-full flex items-center gap-2 text-sm text-white/75 hover:text-white transition-colors min-w-0"
+            className="min-h-[40px] pr-4 rounded-full flex items-center gap-2 text-sm font-medium text-white/75 hover:text-white active:scale-95 transition-all min-w-0"
           >
             <ArrowLeft size={18} strokeWidth={1.6} className="shrink-0" />
             <span className="truncate">{backLabel || 'Library'}</span>
           </button>
         </div>
 
-        <div className="max-w-[420px] mx-auto flex flex-col">
-          {/* Rounded Square Artwork */}
-          <div className="w-full">
+        {/* Zero-Scroll Centered Stack */}
+        <div className="flex-1 min-h-0 max-w-[400px] w-full mx-auto flex flex-col justify-evenly py-1.5">
+          {/* Responsive Square Artwork (max 34vh) */}
+          <div className="h-[min(78vw,34vh)] w-[min(78vw,34vh)] max-w-[330px] max-h-[330px] mx-auto shrink-0">
             <Artwork
               src={track.artworkUrl}
               alt={`${track.album} artwork`}
-              sizeClass="w-full aspect-square"
+              sizeClass="w-full h-full"
               roundedClass="rounded-3xl"
-              iconSize={48}
+              iconSize={44}
             />
           </div>
 
-            {/* Track Details & Format/Bitrate Badge */}
-            <div className="mt-6 flex items-start justify-between gap-4 w-full">
-              <div className="min-w-0 flex-1">
-                <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-white truncate">
-                  {track.title}
-                </h1>
-                <p className="text-sm text-white/60 truncate mt-1">
-                  {track.artist}
-                  {track.album ? ` · ${track.album}` : ''}
-                </p>
-                <div className="mt-3 flex items-center gap-3">
-                  <span className="inline-block rounded-lg border border-white/25 px-2.5 py-0.5 text-[11px] font-mono tabular-nums tracking-[0.06em] uppercase text-white/90">
-                    {formatBadgeText}
-                  </span>
-                  {track.sampleRate && (
-                    <span className="font-mono tabular-nums text-[11px] text-white/40">
-                      {(track.sampleRate / 1000).toFixed(1).replace(/\.0$/, '')} kHz
-                      {track.bitDepth ? ` / ${track.bitDepth}-bit` : ''}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(track.id)}
-                aria-label={track.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center shrink-0 text-white/60 hover:text-white transition-colors"
-              >
-                <Heart
-                  size={22}
-                  strokeWidth={1.6}
-                  className={track.isFavorite ? 'text-white fill-white' : 'text-white/45'}
-                />
-              </button>
-            </div>
-
-            {/* Scrubber */}
-            <div className="mt-6 w-full">
-              <div
-                ref={scrubberRef}
-                role="slider"
-                tabIndex={0}
-                aria-label="Playback position"
-                aria-valuemin={0}
-                aria-valuemax={Math.round(safeDuration)}
-                aria-valuenow={Math.round(displayTime)}
-                onPointerDown={(e) => {
-                  try {
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                  } catch {
-                    // Ignore unsupported or synthetic pointer capture
-                  }
-                  setIsDraggingScrubber(true);
-                  setDragPreviewTime(computeTimeFromPointer(e.clientX));
-                }}
-                onPointerMove={(e) => {
-                  if (!isDraggingScrubber) return;
-                  setDragPreviewTime(computeTimeFromPointer(e.clientX));
-                }}
-                onPointerUp={(e) => {
-                  if (!isDraggingScrubber) return;
-                  const finalTime = computeTimeFromPointer(e.clientX);
-                  setIsDraggingScrubber(false);
-                  onSeek(finalTime);
-                }}
-                onPointerCancel={() => setIsDraggingScrubber(false)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowRight') onSkipBy(5);
-                  if (e.key === 'ArrowLeft') onSkipBy(-5);
-                }}
-                className="relative min-h-[44px] flex items-center cursor-pointer touch-none select-none group focus-visible:outline-none"
-              >
-                <div className="w-full h-[3px] rounded-full bg-white/20 relative">
-                  <div
-                    className="h-full rounded-full bg-white"
-                    style={{ width: `${progressRatio * 100}%` }}
-                  />
-                  <div
-                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white transition-transform group-hover:scale-110"
-                    style={{ left: `${progressRatio * 100}%` }}
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between font-mono tabular-nums text-[11px] text-white/50 -mt-1">
-                <span>{formatTime(displayTime)}</span>
-                <span>-{formatTime(Math.max(0, safeDuration - displayTime))}</span>
-              </div>
-            </div>
-
-            {/* Primary Transport Controls (Single Lyrics Pop-up Trigger) */}
-            <div className="mt-5 w-full flex items-center justify-between">
-              <button
-                type="button"
-                onClick={onToggleShuffle}
-                aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
-                aria-pressed={shuffle}
-                className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-colors ${
-                  shuffle ? 'text-white' : 'text-white/35 hover:text-white/75'
-                }`}
-              >
-                <Shuffle size={18} strokeWidth={shuffle ? 2 : 1.5} />
-              </button>
-
-              <button
-                type="button"
-                onClick={onPrev}
-                aria-label="Previous track"
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/80 hover:text-white transition-colors"
-              >
-                <SkipBack size={21} strokeWidth={1.6} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onSkipBy(-skipIntervalSeconds)}
-                aria-label={`Back ${skipIntervalSeconds} seconds`}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/75 hover:text-white transition-colors relative"
-              >
-                <RotateCcw size={22} strokeWidth={1.5} />
-                <span className="absolute text-[8px] font-mono font-medium mt-[2px]">
-                  {skipIntervalSeconds}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onTogglePlay}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="w-14 h-14 rounded-full bg-white text-black flex items-center justify-center hover:bg-white/90 active:scale-95 transition-transform shrink-0"
-              >
-                {isPlaying ? (
-                  <Pause size={22} className="fill-black" />
-                ) : (
-                  <Play size={22} className="fill-black ml-0.5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onSkipBy(skipIntervalSeconds)}
-                aria-label={`Forward ${skipIntervalSeconds} seconds`}
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/75 hover:text-white transition-colors relative"
-              >
-                <RotateCw size={22} strokeWidth={1.5} />
-                <span className="absolute text-[8px] font-mono font-medium mt-[2px]">
-                  {skipIntervalSeconds}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onNext}
-                aria-label="Next track"
-                className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/80 hover:text-white transition-colors"
-              >
-                <SkipForward size={21} strokeWidth={1.6} />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setIsLyricsOpen(true)}
-                aria-label="Open lyrics"
-                aria-expanded={isLyricsOpen}
-                className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center transition-colors ${
-                  track.lyricsRaw ? 'text-white/90 hover:text-white' : 'text-white/45 hover:text-white'
-                }`}
-              >
-                <AlignLeft size={19} strokeWidth={1.6} />
-              </button>
-            </div>
-
-            {playbackError && (
-              <p className="mt-4 text-xs text-white/65 border-t border-white/[0.12] pt-3 w-full">
-                {playbackError}
+          {/* Track Details & Favorite */}
+          <div className="flex items-center justify-between gap-3 w-full shrink-0">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-white truncate">
+                {track.title}
+              </h1>
+              <p className="text-xs sm:text-sm text-white/60 truncate mt-0.5">
+                {track.artist}
+                {track.album ? ` · ${track.album}` : ''}
               </p>
-            )}
-
-            {/* Equalizer & AirPlay Triggers */}
-            <div className="mt-6 pt-4 border-t border-white/[0.12] w-full flex items-center justify-center gap-2.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setIsEqOpen(true)}
-                aria-expanded={isEqOpen}
-                aria-haspopup="dialog"
-                className={`min-h-[44px] px-4 sm:px-5 rounded-full flex items-center gap-2 text-xs font-medium border transition-colors whitespace-nowrap ${
-                  isEqOpen
-                    ? 'border-white text-white bg-white/[0.08]'
-                    : 'border-white/20 text-white/80 hover:text-white hover:border-white/45'
-                }`}
-              >
-                <SlidersHorizontal size={14} strokeWidth={1.6} />
-                <span>
-                  Equalizer ·{' '}
-                  {eqEnabled
-                    ? EQ_PRESETS.find((p) => p.id === activePresetId)?.name ?? 'Custom'
-                    : 'Off'}
+              <div className="mt-1.5 flex items-center gap-2">
+                <span className="inline-block rounded-md border border-white/25 px-2 py-0.5 text-[10px] font-mono tabular-nums tracking-[0.06em] uppercase text-white/90">
+                  {formatBadgeText}
                 </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const opened = onOpenAirPlay();
-                  if (!opened) {
-                    setAirPlayNotice(
-                      'Apple AirPlay is only available in Safari on iOS, iPadOS, and macOS.',
-                    );
-                  } else if (!airPlayAvailable && !isAirPlayActive) {
-                    setAirPlayNotice(
-                      'No AirPlay devices detected yet—if none appear, open AirPlay from Control Center.',
-                    );
-                  } else {
-                    setAirPlayNotice(null);
-                  }
-                }}
-                aria-pressed={isAirPlayActive}
-                aria-label="Apple AirPlay"
-                className={`min-h-[44px] px-4 sm:px-5 rounded-full flex items-center gap-2 text-xs font-medium border transition-colors whitespace-nowrap ${
-                  isAirPlayActive
-                    ? 'border-white text-black bg-white'
-                    : airPlayAvailable
-                      ? 'border-white/35 text-white hover:border-white/65'
-                      : 'border-white/20 text-white/75 hover:text-white hover:border-white/45'
-                }`}
-              >
-                <Airplay size={14} strokeWidth={1.6} />
-                <span>{isAirPlayActive ? 'AirPlay · On' : 'AirPlay'}</span>
-              </button>
+                {track.sampleRate && (
+                  <span className="font-mono tabular-nums text-[10px] text-white/40 truncate">
+                    {(track.sampleRate / 1000).toFixed(1).replace(/\.0$/, '')} kHz
+                    {track.bitDepth ? ` / ${track.bitDepth}-bit` : ''}
+                  </span>
+                )}
+              </div>
             </div>
 
-            {airPlayNotice && (
-              <p className="mt-3 text-center text-[11px] text-white/55">{airPlayNotice}</p>
-            )}
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(track.id)}
+              aria-label={track.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+              className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center shrink-0 text-white/60 hover:text-white active:scale-95 transition-all"
+            >
+              <Heart
+                size={22}
+                strokeWidth={1.6}
+                className={track.isFavorite ? 'text-white fill-white' : 'text-white/45'}
+              />
+            </button>
+          </div>
+
+          {/* Scrubber */}
+          <div className="w-full shrink-0">
+            <div
+              ref={scrubberRef}
+              role="slider"
+              tabIndex={0}
+              aria-label="Playback position"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(safeDuration)}
+              aria-valuenow={Math.round(displayTime)}
+              onPointerDown={(e) => {
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // Ignore unsupported or synthetic pointer capture
+                }
+                setIsDraggingScrubber(true);
+                setDragPreviewTime(computeTimeFromPointer(e.clientX));
+              }}
+              onPointerMove={(e) => {
+                if (!isDraggingScrubber) return;
+                setDragPreviewTime(computeTimeFromPointer(e.clientX));
+              }}
+              onPointerUp={(e) => {
+                if (!isDraggingScrubber) return;
+                const finalTime = computeTimeFromPointer(e.clientX);
+                setIsDraggingScrubber(false);
+                onSeek(finalTime);
+              }}
+              onPointerCancel={() => setIsDraggingScrubber(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowRight') onSkipBy(5);
+                if (e.key === 'ArrowLeft') onSkipBy(-5);
+              }}
+              className="relative min-h-[32px] flex items-center cursor-pointer touch-none select-none group focus-visible:outline-none"
+            >
+              <div className="w-full h-[3px] rounded-full bg-white/20 relative">
+                <div
+                  className="h-full rounded-full bg-white"
+                  style={{ width: `${progressRatio * 100}%` }}
+                />
+                <div
+                  className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white transition-transform group-hover:scale-110"
+                  style={{ left: `${progressRatio * 100}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between font-mono tabular-nums text-[11px] text-white/50 -mt-0.5">
+              <span>{formatTime(displayTime)}</span>
+              <span>-{formatTime(Math.max(0, safeDuration - displayTime))}</span>
+            </div>
+          </div>
+
+          {/* Primary Transport Controls (Shuffle · Prev · SkipBack · Play/Pause · SkipFwd · Next · Lyrics) */}
+          <div className="w-full flex items-center justify-between shrink-0">
+            <button
+              type="button"
+              onClick={onToggleShuffle}
+              aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+              aria-pressed={shuffle}
+              className={`min-w-[40px] sm:min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center active:scale-95 transition-all ${
+                shuffle ? 'text-white' : 'text-white/35 hover:text-white/75'
+              }`}
+            >
+              <Shuffle size={18} strokeWidth={shuffle ? 2 : 1.5} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onPrev}
+              aria-label="Previous track"
+              className="min-w-[40px] sm:min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-all"
+            >
+              <SkipBack size={21} strokeWidth={1.6} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSkipBy(-skipIntervalSeconds)}
+              aria-label={`Back ${skipIntervalSeconds} seconds`}
+              className="min-w-[40px] sm:min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition-all relative"
+            >
+              <RotateCcw size={21} strokeWidth={1.5} />
+              <span className="absolute text-[8px] font-mono font-medium mt-[2px]">
+                {skipIntervalSeconds}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              className="w-14 h-14 rounded-full bg-white text-black flex items-center justify-center hover:bg-white/90 active:scale-95 transition-transform shrink-0"
+            >
+              {isPlaying ? (
+                <Pause size={22} className="fill-black" />
+              ) : (
+                <Play size={22} className="fill-black ml-0.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSkipBy(skipIntervalSeconds)}
+              aria-label={`Forward ${skipIntervalSeconds} seconds`}
+              className="min-w-[40px] sm:min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/75 hover:text-white active:scale-95 transition-all relative"
+            >
+              <RotateCw size={21} strokeWidth={1.5} />
+              <span className="absolute text-[8px] font-mono font-medium mt-[2px]">
+                {skipIntervalSeconds}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNext}
+              aria-label="Next track"
+              className="min-w-[40px] sm:min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-all"
+            >
+              <SkipForward size={21} strokeWidth={1.6} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsLyricsOpen(true)}
+              aria-label="Open lyrics"
+              aria-expanded={isLyricsOpen}
+              className={`min-w-[40px] sm:min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center active:scale-95 transition-all ${
+                track.lyricsRaw ? 'text-white/95 hover:text-white' : 'text-white/40 hover:text-white/80'
+              }`}
+            >
+              <AlignLeft size={19} strokeWidth={track.lyricsRaw ? 1.9 : 1.5} />
+            </button>
+          </div>
+
+          {/* Utility Row: Equalizer · AirPlay */}
+          <div className="pt-2.5 border-t border-white/[0.10] w-full flex items-center justify-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsEqOpen(true)}
+              aria-expanded={isEqOpen}
+              aria-haspopup="dialog"
+              className={`min-h-[38px] px-4 rounded-full flex items-center justify-center gap-1.5 text-xs font-medium border active:scale-95 transition-all whitespace-nowrap ${
+                isEqOpen || eqEnabled
+                  ? 'border-white text-white bg-white/[0.08]'
+                  : 'border-white/20 text-white/80 hover:text-white hover:border-white/45'
+              }`}
+            >
+              <SlidersHorizontal size={13} strokeWidth={1.6} />
+              <span>
+                {eqEnabled
+                  ? `EQ · ${EQ_PRESETS.find((p) => p.id === activePresetId)?.name ?? 'Custom'}`
+                  : 'Equalizer'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const opened = onOpenAirPlay();
+                if (!opened) {
+                  setAirPlayNotice(
+                    'Apple AirPlay is only available in Safari on iOS, iPadOS, and macOS.',
+                  );
+                } else if (!airPlayAvailable && !isAirPlayActive) {
+                  setAirPlayNotice(
+                    'No AirPlay devices detected yet—open AirPlay from Control Center.',
+                  );
+                } else {
+                  setAirPlayNotice(null);
+                }
+              }}
+              aria-pressed={isAirPlayActive}
+              aria-label="Apple AirPlay"
+              className={`min-h-[38px] px-4 rounded-full flex items-center justify-center gap-1.5 text-xs font-medium border active:scale-95 transition-all whitespace-nowrap ${
+                isAirPlayActive
+                  ? 'border-white text-black bg-white'
+                  : airPlayAvailable
+                    ? 'border-white/35 text-white hover:border-white/65'
+                    : 'border-white/20 text-white/75 hover:text-white hover:border-white/45'
+              }`}
+            >
+              <Airplay size={13} strokeWidth={1.6} />
+              <span>{isAirPlayActive ? 'AirPlay · On' : 'AirPlay'}</span>
+            </button>
+          </div>
+
+          {(playbackError || airPlayNotice) && (
+            <p className="text-center text-[11px] text-white/60 truncate shrink-0">
+              {playbackError || airPlayNotice}
+            </p>
+          )}
         </div>
       </div>
 

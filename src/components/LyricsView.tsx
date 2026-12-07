@@ -17,6 +17,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LyricLine, Track } from '../types/audio';
 import { detectAndParseLyrics, formatTime } from '../utils/audioMetadata';
 import type { OnlineTtmlCandidate } from '../utils/onlineLyrics';
+import { lockPortraitOrientation, unlockScreenOrientation } from '../utils/orientation';
 import { Artwork } from './Artwork';
 
 interface LyricsViewProps {
@@ -117,12 +118,12 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
         onClick={() => onSelectLine(index, lineStartSec)}
         className={`block w-full text-left px-3 py-2 -mx-3 rounded-2xl transition-opacity duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/50 ${opacityClass} ${
           line.isBackground
-            ? 'text-[17px] sm:text-[19px] leading-[1.38] font-normal italic pl-6'
-            : 'text-[20px] sm:text-[23px] leading-[1.35] font-semibold tracking-[-0.015em] text-white'
+            ? 'text-[17px] sm:text-[20px] leading-[1.22] font-bold italic tracking-tight pl-6'
+            : 'text-[22px] sm:text-[26px] leading-[1.18] font-bold tracking-tight text-white'
         }`}
       >
         {hasWordTiming && line.words ? (
-          <span>
+          <span className="font-bold tracking-tight">
             {line.words.map((word, wIdx) => {
               const wordStart =
                 typeof word.startTime === 'number' && Number.isFinite(word.startTime)
@@ -151,7 +152,7 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
 
               if (activeTimeSec >= wordEnd) {
                 return (
-                  <span key={`${wordStart}-${wIdx}`} className="text-white">
+                  <span key={`${wordStart}-${wIdx}`} className="font-bold text-white">
                     {word.text}
                   </span>
                 );
@@ -159,7 +160,7 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
 
               if (activeTimeSec < wordStart) {
                 return (
-                  <span key={`${wordStart}-${wIdx}`} className="text-white/38">
+                  <span key={`${wordStart}-${wIdx}`} className="font-bold text-white/38">
                     {word.text}
                   </span>
                 );
@@ -172,6 +173,7 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
               return (
                 <span
                   key={`${wordStart}-${wIdx}`}
+                  className="font-bold"
                   style={{
                     backgroundImage: `linear-gradient(90deg, #ffffff ${sweepPct}%, rgba(255,255,255,0.38) ${Math.min(100, sweepPct + 8)}%)`,
                     WebkitBackgroundClip: 'text',
@@ -280,6 +282,13 @@ export function LyricsView({
       setDraftText(track?.lyricsRaw ?? '');
     }
   }, [track?.lyricsRaw, isEditing]);
+
+  useEffect(() => {
+    void unlockScreenOrientation();
+    return () => {
+      void lockPortraitOrientation();
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -610,10 +619,10 @@ export function LyricsView({
       role="dialog"
       aria-modal="true"
       aria-label="Lyrics"
-      initial={{ opacity: 0, y: 24 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 24 }}
-      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+      initial={{ opacity: 0, y: 12, scale: 0.985 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 12, scale: 0.985 }}
+      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       onDragOver={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -840,8 +849,8 @@ export function LyricsView({
                     </button>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 px-1 pt-1 border-t border-white/[0.08] text-[11px] font-mono text-white/65">
-                    <span className="truncate">
+                  <div className="flex items-start justify-between gap-2 px-1 pt-1 border-t border-white/[0.08] text-[11px] font-mono text-white/65">
+                    <span className="break-words leading-snug">
                       {onlineMessage ||
                         (isSearchingOnline
                           ? 'Searching database...'
@@ -1282,7 +1291,7 @@ export function LyricsView({
               <div className="text-[11px] font-mono text-white/40 pb-3 border-b border-white/[0.10]">
                 {track.lyricsSource === 'embedded' ? 'Embedded Lyrics' : 'Lyrics'}
               </div>
-              <div className="pt-6 text-lg leading-relaxed text-white/85 whitespace-pre-wrap">
+              <div className="pt-6 text-xl leading-[1.3] font-bold tracking-tight text-white/90 whitespace-pre-wrap">
                 {track.lyricsRaw}
               </div>
             </div>
