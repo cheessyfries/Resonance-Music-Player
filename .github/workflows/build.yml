@@ -21,7 +21,7 @@ jobs:
 
       - name: Wrap as iOS app with Capacitor
         run: |
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6 @capacitor/screen-orientation@6
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6 @capacitor/screen-orientation@6 --legacy-peer-deps
           cat << 'EOF' > capacitor.config.json
           {
             "appId": "com.cheessyfries.resonance",
