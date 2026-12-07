@@ -67,10 +67,10 @@ export function hydrateTrack(record: StoredTrackRecord): Track {
     }
   }
 
-  // Refresh TTML parse cleanly so older stored records benefit from parser fixes
+  // Refresh TTML/LRC parse cleanly so older stored records benefit from parser fixes
   let syncedLyrics = rest.syncedLyrics;
   let lyricsRaw = rest.lyricsRaw;
-  if (lyricsRaw && isTtmlText(lyricsRaw)) {
+  if (lyricsRaw && (isTtmlText(lyricsRaw) || !syncedLyrics || syncedLyrics.length === 0)) {
     const reparsed = detectAndParseLyrics(lyricsRaw, rest.duration);
     if (reparsed.syncedLyrics && reparsed.syncedLyrics.length > 0) {
       syncedLyrics = reparsed.syncedLyrics;
@@ -359,6 +359,70 @@ async function readFromObjectStore<T>(storeName: string, key: string): Promise<T
   }
 }
 
+function finalizePersistentLyricsRecord(
+  record: PersistentLyricsRecord,
+  fallbackDuration?: number,
+): PersistentLyricsRecord {
+  const dur = record.duration > 0 ? record.duration : fallbackDuration;
+  let syncedLyrics = record.syncedLyrics;
+  let lyricsRaw = record.lyricsRaw;
+  let lyricsSource = record.lyricsSource;
+
+  if (lyricsRaw && (isTtmlText(lyricsRaw) || !syncedLyrics || syncedLyrics.length === 0)) {
+    const parsed = detectAndParseLyrics(lyricsRaw, dur);
+    if (parsed.syncedLyrics && parsed.syncedLyrics.length > 0) {
+      syncedLyrics = parsed.syncedLyrics;
+      lyricsRaw = parsed.lyricsRaw ?? lyricsRaw;
+      if (parsed.format === 'ttml' || parsed.format === 'lrc') {
+        lyricsSource = parsed.format;
+      }
+    }
+  } else if (syncedLyrics && syncedLyrics.length > 0) {
+    syncedLyrics = syncedLyrics.map((line, idx, arr) => {
+      const startTime =
+        typeof line.startTime === 'number' && Number.isFinite(line.startTime)
+          ? line.startTime > 36000 && (!dur || dur <= 36000)
+            ? line.startTime / 1000
+            : line.startTime
+          : line.timeMs / 1000;
+      const nextLine = arr[idx + 1];
+      const nextStartTime = nextLine
+        ? typeof nextLine.startTime === 'number' && Number.isFinite(nextLine.startTime)
+          ? nextLine.startTime > 36000 && (!dur || dur <= 36000)
+            ? nextLine.startTime / 1000
+            : nextLine.startTime
+          : nextLine.timeMs / 1000
+        : undefined;
+      const rawEnd =
+        typeof line.endTime === 'number' && Number.isFinite(line.endTime)
+          ? line.endTime > 36000 && (!dur || dur <= 36000)
+            ? line.endTime / 1000
+            : line.endTime
+          : line.endMs !== undefined
+            ? line.endMs / 1000
+            : undefined;
+      const endTime =
+        rawEnd !== undefined && rawEnd > startTime
+          ? rawEnd
+          : nextStartTime !== undefined && nextStartTime > startTime
+            ? nextStartTime
+            : undefined;
+      return {
+        ...line,
+        startTime,
+        endTime,
+      };
+    });
+  }
+
+  return {
+    ...record,
+    lyricsRaw,
+    lyricsSource,
+    syncedLyrics,
+  };
+}
+
 export async function getPersistentLyrics(
   title: string,
   artist: string,
@@ -371,7 +435,7 @@ export async function getPersistentLyrics(
 
   // 1. Check primary key in dedicated LYRICS_CACHE_STORE
   let record = await readFromObjectStore<PersistentLyricsRecord>(LYRICS_CACHE_STORE, primaryKey);
-  if (record?.lyricsRaw) return record;
+  if (record?.lyricsRaw) return finalizePersistentLyricsRecord(record, d);
 
   // 2. Resilient check with +/- 1-2 second duration drift
   if (d > 0) {
@@ -379,7 +443,7 @@ export async function getPersistentLyrics(
       if (altD > 0) {
         const altKey = buildNormalizedLyricsKey(title, artist, altD);
         record = await readFromObjectStore<PersistentLyricsRecord>(LYRICS_CACHE_STORE, altKey);
-        if (record?.lyricsRaw) return record;
+        if (record?.lyricsRaw) return finalizePersistentLyricsRecord(record, d);
       }
     }
   }
@@ -387,7 +451,7 @@ export async function getPersistentLyrics(
   // 3. Check fallback zero-duration key
   const zeroKey = buildNormalizedLyricsKey(title, artist, 0);
   record = await readFromObjectStore<PersistentLyricsRecord>(LYRICS_CACHE_STORE, zeroKey);
-  if (record?.lyricsRaw) return record;
+  if (record?.lyricsRaw) return finalizePersistentLyricsRecord(record, d);
 
   // 4. Fallback: check ONLINE_CACHE_STORE
   const onlineRecord = await readFromObjectStore<{
@@ -403,8 +467,8 @@ export async function getPersistentLyrics(
       title: title.trim(),
       artist: artist.trim(),
       duration: d,
-      lyricsRaw: onlineRecord.lyricsText,
-      lyricsSource: (onlineRecord.lyricsFormat === 'lrc' ? 'lrc' : 'ttml') as 'lrc' | 'ttml',
+      lyricsRaw: parsed.lyricsRaw ?? onlineRecord.lyricsText,
+      lyricsSource: (parsed.format === 'lrc' ? 'lrc' : onlineRecord.lyricsFormat === 'lrc' ? 'lrc' : 'ttml') as 'lrc' | 'ttml',
       syncedLyrics: parsed.syncedLyrics,
       rawLyricFile: onlineRecord.rawLyricFile,
       lyricsOffsetMs: onlineRecord.lyricsOffsetMs,

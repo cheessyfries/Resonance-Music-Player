@@ -595,7 +595,7 @@ async function startServer() {
         ];
       } else {
         const searchTerm = customQuery || [title, artist].filter(Boolean).join(' ');
-        const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&limit=10`;
+        const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&country=us&limit=10`;
         const itunesRes = await fetchJsonWithTimeout(itunesUrl);
         if (!itunesRes.ok) {
           res.status(itunesRes.status).json({
@@ -649,37 +649,72 @@ async function startServer() {
       let lastErr = 'Paxsenix returned no TTML lyrics.';
       for (const candidate of rankedTracks.slice(0, 2)) {
         try {
-          const paxUrl = `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}`;
-          const paxRes = await fetchJsonWithTimeout(paxUrl);
-          if (!paxRes.ok) {
-            lastErr = `Paxsenix HTTP ${paxRes.status}`;
-            continue;
-          }
-          const payload = JSON.parse(paxRes.text) as PaxsenixLyricsPayload;
-          if (payload.error) {
-            lastErr = payload.message || 'Paxsenix returned an error.';
-            continue;
-          }
+          const basePaxUrl = `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}`;
+          let ttml: string | null = null;
 
-          let ttml: string | null =
-            typeof payload.ttmlContent === 'string' && payload.ttmlContent.trim()
-              ? payload.ttmlContent.trim()
-              : null;
+          for (const paxUrl of [`${basePaxUrl}&ttml=true&v=2`, `${basePaxUrl}&ttml=true`, basePaxUrl]) {
+            const paxRes = await fetchJsonWithTimeout(paxUrl);
+            if (!paxRes.ok) {
+              lastErr = `Paxsenix HTTP ${paxRes.status}`;
+              continue;
+            }
+            const rawTrimmed = paxRes.text.trim();
+            if (
+              !rawTrimmed.startsWith('{') &&
+              !rawTrimmed.startsWith('[') &&
+              (rawTrimmed.startsWith('<tt') || rawTrimmed.startsWith('<?xml') || /<(?:[\w-]+:)?tt\b/i.test(rawTrimmed) || /\bbegin\s*=/i.test(rawTrimmed))
+            ) {
+              ttml = rawTrimmed;
+              break;
+            }
 
-          if (!ttml && Array.isArray(payload.content)) {
-            ttml = buildTtmlFromPaxsenixContent(payload.content);
-          }
+            let payload: (PaxsenixLyricsPayload & { ttml?: string; lyrics?: string; data?: Record<string, unknown> }) | null = null;
+            try {
+              payload = JSON.parse(rawTrimmed) as PaxsenixLyricsPayload & {
+                ttml?: string;
+                lyrics?: string;
+                data?: Record<string, unknown>;
+              };
+            } catch {
+              payload = null;
+            }
+            if (!payload) continue;
+            if (payload.error) {
+              lastErr = typeof payload.message === 'string' ? payload.message : 'Paxsenix returned an error.';
+              continue;
+            }
 
-          if (!ttml) {
-            const rawTtmlRes = await fetchJsonWithTimeout(`${paxUrl}&ttml=true`);
-            if (rawTtmlRes.ok) {
-              const ttmlJson = JSON.parse(rawTtmlRes.text) as PaxsenixLyricsPayload;
-              if (typeof ttmlJson.content === 'string' && ttmlJson.content.includes('<tt')) {
-                ttml = ttmlJson.content.trim();
-              } else if (typeof ttmlJson.ttmlContent === 'string' && ttmlJson.ttmlContent.trim()) {
-                ttml = ttmlJson.ttmlContent.trim();
+            const dataObj =
+              payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+                ? payload.data
+                : null;
+            const candidates = [
+              payload.ttml,
+              dataObj?.ttml,
+              payload.ttmlContent,
+              dataObj?.ttmlContent,
+              typeof payload.content === 'string' ? payload.content : undefined,
+              typeof dataObj?.content === 'string' ? dataObj.content : undefined,
+              payload.lyrics,
+              dataObj?.lyrics,
+            ];
+            for (const c of candidates) {
+              if (typeof c === 'string') {
+                const cTrim = c.trim();
+                if (cTrim.startsWith('<tt') || cTrim.startsWith('<?xml') || /\bbegin\s*=/i.test(cTrim)) {
+                  ttml = cTrim;
+                  break;
+                }
               }
             }
+
+            if (!ttml && Array.isArray(payload.content)) {
+              ttml = buildTtmlFromPaxsenixContent(payload.content);
+            }
+            if (!ttml && Array.isArray(dataObj?.content)) {
+              ttml = buildTtmlFromPaxsenixContent(dataObj.content as PaxsenixLineItem[]);
+            }
+            if (ttml) break;
           }
 
           if (ttml) {

@@ -129,6 +129,13 @@ export function useAudioEngine({
   const transitionTriggeredForRef = useRef<string | null>(null);
   const upcomingTrackIdRef = useRef<string | undefined>(undefined);
   const volumeFadeTimerRef = useRef<number | null>(null);
+  const simulatedModeRef = useRef<boolean>(false);
+  const simTrackIdsRef = useRef<Set<string>>(new Set());
+  const simTimerRef = useRef<number | null>(null);
+  const simTimeRef = useRef<number>(0);
+  const simPlayingRef = useRef<boolean>(false);
+  const simLastTickRef = useRef<number>(0);
+  const nextRef = useRef<() => void>(() => {});
 
   const [currentTrackId, setCurrentTrackId] = useState<string | undefined>(initialTrackId);
   const [queueIds, setQueueIds] = useState<string[]>([]);
@@ -185,12 +192,23 @@ export function useAudioEngine({
     }
   };
 
-  const getDecodeErrorMessage = useCallback((trackId?: string): string => {
-    const meta = trackId ? stateRef.current.tracks.find((t) => t.id === trackId) : undefined;
-    if (meta?.format === 'ALAC' || (trackId && detectedAlacIdsRef.current.has(trackId))) {
-      return 'ALAC audio inside .m4a is only natively supported on Safari/Apple devices.';
+  const stopSimulatedTimer = useCallback(() => {
+    if (simTimerRef.current !== null) {
+      window.clearInterval(simTimerRef.current);
+      simTimerRef.current = null;
     }
-    return 'This browser cannot decode this audio file.';
+    simPlayingRef.current = false;
+  }, []);
+
+  const getSimulatedDuration = useCallback((trackId?: string): number => {
+    const meta = trackId ? stateRef.current.tracks.find((t) => t.id === trackId) : undefined;
+    if (meta && Number.isFinite(meta.duration) && meta.duration > 0) {
+      return meta.duration;
+    }
+    if (Number.isFinite(stateRef.current.duration) && stateRef.current.duration > 0) {
+      return stateRef.current.duration;
+    }
+    return 180;
   }, []);
 
   const resolveTrackBlobUrl = useCallback(async (trackId: string): Promise<string | null> => {
@@ -353,6 +371,64 @@ export function useAudioEngine({
     return q.length > 0 ? q : validIds;
   }, []);
 
+  const startSimulatedTimer = useCallback(
+    (trackId: string, startAtSec?: number) => {
+      stopSimulatedTimer();
+      decksRef.current[0]?.pause();
+      decksRef.current[1]?.pause();
+      simulatedModeRef.current = true;
+      simTrackIdsRef.current.add(trackId);
+      const maxDur = getSimulatedDuration(trackId);
+      setDuration(maxDur);
+
+      const baseStart =
+        typeof startAtSec === 'number' && Number.isFinite(startAtSec)
+          ? startAtSec >= maxDur
+            ? 0
+            : Math.max(0, startAtSec)
+          : simTimeRef.current >= maxDur
+            ? 0
+            : Math.max(0, simTimeRef.current);
+
+      simTimeRef.current = baseStart;
+      setCurrentTime(baseStart);
+      simPlayingRef.current = true;
+      simLastTickRef.current = performance.now();
+      setPlaybackError(null);
+      setIsPlaying(true);
+
+      simTimerRef.current = window.setInterval(() => {
+        if (stateRef.current.currentTrackId !== trackId) {
+          stopSimulatedTimer();
+          return;
+        }
+        const now = performance.now();
+        const elapsed = (now - simLastTickRef.current) / 1000;
+        simLastTickRef.current = now;
+        const step = elapsed > 0 && elapsed < 1 ? elapsed : 0.05;
+        const durLimit = getSimulatedDuration(trackId);
+        const nextTime = simTimeRef.current + step;
+
+        if (nextTime >= durLimit) {
+          simTimeRef.current = durLimit;
+          setCurrentTime(durLimit);
+          stopSimulatedTimer();
+          const order = getActiveOrder();
+          if (order.length > 1) {
+            nextRef.current();
+          } else {
+            setIsPlaying(false);
+          }
+          return;
+        }
+
+        simTimeRef.current = nextTime;
+        setCurrentTime(nextTime);
+      }, 50);
+    },
+    [getActiveOrder, getSimulatedDuration, stopSimulatedTimer],
+  );
+
   const peekNextTrackId = useCallback(
     (fromTrackId?: string, orderOverride?: string[]): string | undefined => {
       const order = orderOverride ?? getActiveOrder();
@@ -498,6 +574,9 @@ export function useAudioEngine({
       setPlaybackError(null);
       transitionTriggeredForRef.current = null;
       clearVolumeFade();
+      stopSimulatedTimer();
+      simulatedModeRef.current = false;
+      simTimeRef.current = 0;
 
       if (autoplay) {
         ensureEqGraphIfNeeded(trackId);
@@ -537,6 +616,25 @@ export function useAudioEngine({
 
       setCurrentTrackId(trackId);
       onPreferencesChange({ lastTrackId: trackId });
+      setCurrentTime(0);
+
+      const trackMeta = stateRef.current.tracks.find((t) => t.id === trackId);
+      setDuration(trackMeta && trackMeta.duration > 0 ? trackMeta.duration : 0);
+
+      if (simTrackIdsRef.current.has(trackId)) {
+        outgoingDeck.pause();
+        targetDeck.pause();
+        activeDeckIdxRef.current = targetIdx;
+        if (autoplay) {
+          startSimulatedTimer(trackId, 0);
+          onTrackPlayed(trackId);
+          void preloadUpcoming(trackId, effectiveOrder);
+        } else {
+          simulatedModeRef.current = true;
+          setIsPlaying(false);
+        }
+        return;
+      }
 
       // Check synchronous cache first so background transitions never hit an await before play()!
       let url: string | null = blobUrlCacheRef.current.get(trackId) ?? null;
@@ -544,8 +642,14 @@ export function useAudioEngine({
         url = await resolveTrackBlobUrl(trackId);
       }
       if (!url) {
-        setPlaybackError('Audio file could not be read from device storage. Please re-import.');
-        setIsPlaying(false);
+        if (autoplay) {
+          startSimulatedTimer(trackId, 0);
+          onTrackPlayed(trackId);
+          void preloadUpcoming(trackId, effectiveOrder);
+        } else {
+          simulatedModeRef.current = true;
+          setIsPlaying(false);
+        }
         return;
       }
 
@@ -556,11 +660,6 @@ export function useAudioEngine({
       } else {
         safeSetCurrentTime(targetDeck, 0);
       }
-
-      setCurrentTime(0);
-
-      const trackMeta = stateRef.current.tracks.find((t) => t.id === trackId);
-      setDuration(trackMeta && trackMeta.duration > 0 ? trackMeta.duration : 0);
 
       activeDeckIdxRef.current = targetIdx;
 
@@ -697,8 +796,10 @@ export function useAudioEngine({
               }
             }
 
-            setIsPlaying(false);
-            setPlaybackError(getDecodeErrorMessage(trackId));
+            // Browser could not decode audio; fall back to simulated playback timer
+            startSimulatedTimer(trackId, 0);
+            onTrackPlayed(trackId);
+            void preloadUpcoming(trackId, effectiveOrder);
           } else {
             setIsPlaying(false);
           }
@@ -709,12 +810,13 @@ export function useAudioEngine({
     },
     [
       ensureEqGraphIfNeeded,
-      getDecodeErrorMessage,
       onPreferencesChange,
       onTrackPlayed,
       preloadUpcoming,
       recoverPlayableBlobUrl,
       resolveTrackBlobUrl,
+      startSimulatedTimer,
+      stopSimulatedTimer,
     ],
   );
 
@@ -727,7 +829,10 @@ export function useAudioEngine({
       const activeDeck = decksRef.current[activeIdx];
 
       // When backgrounded/screen-locked with cached blob URL, reuse active deck synchronously!
-      if (isHidden && cachedUrl && activeDeck && fade === 0) {
+      if (isHidden && cachedUrl && activeDeck && fade === 0 && !simTrackIdsRef.current.has(nextId)) {
+        stopSimulatedTimer();
+        simulatedModeRef.current = false;
+        simTimeRef.current = 0;
         transitionTriggeredForRef.current = null;
         upcomingTrackIdRef.current = undefined;
         setPlaybackError(null);
@@ -751,15 +856,21 @@ export function useAudioEngine({
             onTrackPlayed(nextId);
             void preloadUpcoming(nextId, order);
           })
-          .catch(() => {
-            setIsPlaying(false);
+          .catch((err) => {
+            if (err instanceof Error && (err.name === 'NotAllowedError' || err.name === 'AbortError')) {
+              setIsPlaying(false);
+              return;
+            }
+            startSimulatedTimer(nextId, 0);
+            onTrackPlayed(nextId);
+            void preloadUpcoming(nextId, order);
           });
         return;
       }
 
       void loadAndPlayTrack(nextId, order, true, fade);
     },
-    [loadAndPlayTrack, onPreferencesChange, onTrackPlayed, preloadUpcoming],
+    [loadAndPlayTrack, onPreferencesChange, onTrackPlayed, preloadUpcoming, startSimulatedTimer, stopSimulatedTimer],
   );
 
   const next = useCallback(() => {
@@ -770,12 +881,23 @@ export function useAudioEngine({
       advanceToTrackFromEvent(nextId, order, 0);
     }
   }, [advanceToTrackFromEvent, getActiveOrder, peekNextTrackId]);
+  nextRef.current = next;
 
   const prev = useCallback(() => {
     const activeDeck = decksRef.current[activeDeckIdxRef.current];
-    if (activeDeck && activeDeck.currentTime > 3) {
-      safeSetCurrentTime(activeDeck, 0);
-      setCurrentTime(0);
+    const currentPos = simulatedModeRef.current
+      ? simTimeRef.current
+      : activeDeck?.currentTime ?? 0;
+
+    if (currentPos > 3) {
+      if (simulatedModeRef.current) {
+        simTimeRef.current = 0;
+        simLastTickRef.current = performance.now();
+        setCurrentTime(0);
+      } else if (activeDeck) {
+        safeSetCurrentTime(activeDeck, 0);
+        setCurrentTime(0);
+      }
       return;
     }
 
@@ -905,17 +1027,25 @@ export function useAudioEngine({
             }
 
             if (!shouldAutoPlayAfterRecover) {
+              simTrackIdsRef.current.add(failedTrackId);
+              simulatedModeRef.current = true;
+              setPlaybackError(null);
               return;
             }
-            setIsPlaying(false);
-            setPlaybackError(getDecodeErrorMessage(failedTrackId));
+            startSimulatedTimer(failedTrackId, 0);
+            onTrackPlayed(failedTrackId);
           })();
           return;
         }
 
         if (userPlaybackRequestedRef.current || stateRef.current.isPlaying) {
-          setIsPlaying(false);
-          setPlaybackError('This browser cannot decode this audio file.');
+          const fallbackId = stateRef.current.currentTrackId;
+          if (fallbackId) {
+            startSimulatedTimer(fallbackId, 0);
+            onTrackPlayed(fallbackId);
+          } else {
+            setIsPlaying(false);
+          }
         }
       };
 
@@ -958,7 +1088,7 @@ export function useAudioEngine({
         );
       };
     },
-    [getActiveOrder, getDecodeErrorMessage, loadAndPlayTrack, next, peekNextTrackId, recoverPlayableBlobUrl],
+    [getActiveOrder, loadAndPlayTrack, next, onTrackPlayed, peekNextTrackId, recoverPlayableBlobUrl, startSimulatedTimer],
   );
 
   // Initialize dual <audio> decks once
@@ -985,6 +1115,7 @@ export function useAudioEngine({
 
     return () => {
       clearVolumeFade();
+      stopSimulatedTimer();
       detachListenersRef.current[0]?.();
       detachListenersRef.current[1]?.();
       deck0.pause();
@@ -1001,7 +1132,7 @@ export function useAudioEngine({
         audioCtxRef.current.close().catch(() => {});
       }
     };
-  }, [attachDeckListeners]);
+  }, [attachDeckListeners, stopSimulatedTimer]);
 
   // Keep UI & WebAudio synced across background/foreground transitions
   useEffect(() => {
@@ -1016,6 +1147,11 @@ export function useAudioEngine({
           void audioCtxRef.current.resume().catch(() => {});
         }
       } else {
+        if (simulatedModeRef.current) {
+          setIsPlaying(simPlayingRef.current);
+          setCurrentTime(simTimeRef.current);
+          return;
+        }
         const activeDeck = decksRef.current[activeDeckIdxRef.current];
         if (activeDeck) {
           setIsPlaying(!activeDeck.paused);
@@ -1027,6 +1163,20 @@ export function useAudioEngine({
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
+
+  // Supplement native timeupdate with a 10Hz sync while playing so UI & lyrics timers stay live
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = window.setInterval(() => {
+      if (simulatedModeRef.current) return;
+      const activeDeck = decksRef.current[activeDeckIdxRef.current];
+      if (activeDeck && !activeDeck.paused) {
+        const cur = activeDeck.currentTime || 0;
+        setCurrentTime((prev) => (Math.abs(prev - cur) >= 0.04 ? cur : prev));
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [isPlaying]);
 
   // Sync EQ state: attach lazily when non-flat EQ is needed; cleanly detach back to native
   // <audio> decks when bypassed or Flat so background/lock-screen playback never gets suspended.
@@ -1156,6 +1306,13 @@ export function useAudioEngine({
       return;
     }
 
+    if (activeId && (simulatedModeRef.current || simTrackIdsRef.current.has(activeId))) {
+      startSimulatedTimer(activeId, simTimeRef.current);
+      onTrackPlayed(activeId);
+      void preloadUpcoming(activeId);
+      return;
+    }
+
     if (
       activeId &&
       (!activeDeck.src ||
@@ -1175,6 +1332,7 @@ export function useAudioEngine({
         await activeDeck.play();
         setIsPlaying(true);
         setPlaybackError(null);
+        setCurrentTime(activeDeck.currentTime || 0);
         if (activeId) {
           onTrackPlayed(activeId);
           void preloadUpcoming(activeId);
@@ -1183,6 +1341,9 @@ export function useAudioEngine({
         if (err instanceof Error && err.name === 'NotAllowedError') {
           setIsPlaying(false);
           setPlaybackError('Tap play to start audio playback.');
+          return;
+        }
+        if (err instanceof Error && err.name === 'AbortError') {
           return;
         }
         if (activeId) {
@@ -1202,34 +1363,47 @@ export function useAudioEngine({
               return;
             }
           } catch {
-            // Fall through to error message
+            // Fall through to simulated playback timer
           }
+          startSimulatedTimer(activeId, stateRef.current.currentTime);
+          onTrackPlayed(activeId);
+          void preloadUpcoming(activeId);
+          return;
         }
         setIsPlaying(false);
-        setPlaybackError(getDecodeErrorMessage(activeId));
       }
     }
   }, [
     ensureEqGraphIfNeeded,
-    getDecodeErrorMessage,
     loadAndPlayTrack,
     onTrackPlayed,
     preloadUpcoming,
     recoverPlayableBlobUrl,
+    startSimulatedTimer,
   ]);
 
   const explicitPause = useCallback(() => {
     userPlaybackRequestedRef.current = false;
+    stopSimulatedTimer();
     const activeDeck = decksRef.current[activeDeckIdxRef.current];
     if (activeDeck && !activeDeck.paused) {
       activeDeck.pause();
     }
     setIsPlaying(false);
-  }, []);
+  }, [stopSimulatedTimer]);
 
   const togglePlay = useCallback(async () => {
     const activeDeck = decksRef.current[activeDeckIdxRef.current];
     if (!activeDeck) return;
+
+    if (simulatedModeRef.current) {
+      if (simPlayingRef.current) {
+        explicitPause();
+      } else {
+        await explicitPlay();
+      }
+      return;
+    }
 
     if (activeDeck.paused || !activeDeck.src) {
       await explicitPlay();
@@ -1238,24 +1412,40 @@ export function useAudioEngine({
     }
   }, [explicitPause, explicitPlay]);
 
-  const seek = useCallback((seconds: number) => {
-    if (!Number.isFinite(seconds)) return;
-    const activeDeck = decksRef.current[activeDeckIdxRef.current];
-    if (!activeDeck) return;
-    const maxDur =
-      Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
-        ? activeDeck.duration
-        : stateRef.current.duration;
-    const upper = Number.isFinite(maxDur) && maxDur > 0 ? maxDur : seconds;
-    const clamped = Math.max(0, Math.min(seconds, upper));
-    transitionTriggeredForRef.current = null;
-    safeSetCurrentTime(activeDeck, clamped);
-    setCurrentTime(clamped);
-  }, []);
+  const seek = useCallback(
+    (seconds: number) => {
+      if (!Number.isFinite(seconds)) return;
+      if (simulatedModeRef.current) {
+        const dur = getSimulatedDuration(stateRef.current.currentTrackId);
+        const clamped = Math.max(0, Math.min(seconds, dur));
+        simTimeRef.current = clamped;
+        simLastTickRef.current = performance.now();
+        setCurrentTime(clamped);
+        return;
+      }
+
+      const activeDeck = decksRef.current[activeDeckIdxRef.current];
+      if (!activeDeck) return;
+      const maxDur =
+        Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
+          ? activeDeck.duration
+          : stateRef.current.duration;
+      const upper = Number.isFinite(maxDur) && maxDur > 0 ? maxDur : seconds;
+      const clamped = Math.max(0, Math.min(seconds, upper));
+      transitionTriggeredForRef.current = null;
+      safeSetCurrentTime(activeDeck, clamped);
+      setCurrentTime(clamped);
+    },
+    [getSimulatedDuration],
+  );
 
   const skipBy = useCallback(
     (deltaSeconds: number) => {
       if (!Number.isFinite(deltaSeconds)) return;
+      if (simulatedModeRef.current) {
+        seek(simTimeRef.current + deltaSeconds);
+        return;
+      }
       const activeDeck = decksRef.current[activeDeckIdxRef.current];
       if (!activeDeck) return;
       const baseTime = Number.isFinite(activeDeck.currentTime) ? activeDeck.currentTime : 0;
@@ -1328,7 +1518,14 @@ export function useAudioEngine({
 
       if (stateRef.current.currentTrackId === trackId) {
         const activeDeck = decksRef.current[activeDeckIdxRef.current];
-        const wasPlaying = activeDeck ? !activeDeck.paused : false;
+        const wasPlaying = simulatedModeRef.current
+          ? simPlayingRef.current
+          : activeDeck
+            ? !activeDeck.paused
+            : false;
+        stopSimulatedTimer();
+        simulatedModeRef.current = false;
+        simTimeRef.current = 0;
         activeDeck?.pause();
         activeDeck?.removeAttribute('src');
         deckTrackIdsRef.current[activeDeckIdxRef.current] = undefined;
@@ -1355,7 +1552,7 @@ export function useAudioEngine({
         }
       }
     },
-    [loadAndPlayTrack, onPreferencesChange],
+    [loadAndPlayTrack, onPreferencesChange, stopSimulatedTimer],
   );
 
   const toggleShuffle = useCallback(() => {
@@ -1523,6 +1720,12 @@ export function useAudioEngine({
   }, [currentTrack, currentTime, duration, isPlaying]);
 
   const getPlaybackSnapshot = useCallback(() => {
+    if (simulatedModeRef.current) {
+      return {
+        time: simTimeRef.current,
+        seeking: false,
+      };
+    }
     const activeDeck = decksRef.current[activeDeckIdxRef.current];
     return {
       time: activeDeck?.currentTime ?? stateRef.current.currentTime,

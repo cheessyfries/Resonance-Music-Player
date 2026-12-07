@@ -143,11 +143,11 @@ function buildTrackCacheKey(title: string, artist: string, durationSec?: number)
     typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
       ? Math.round(durationSec)
       : 0;
-  return `lyrics_v4:${t}::${a}::${d}`;
+  return `lyrics_v7:${t}::${a}::${d}`;
 }
 
 function buildFileCacheKey(cacheId: string): string {
-  return `lyrics_file_v4:${cacheId}`;
+  return `lyrics_file_v7:${cacheId}`;
 }
 
 function countMaskedProfanity(text: string): number {
@@ -566,6 +566,7 @@ interface ItunesTrackResult {
   collectionName?: string;
   trackTimeMillis?: number;
   trackExplicitness?: 'explicit' | 'cleaned' | 'notExplicit' | string;
+  explicit?: boolean;
 }
 
 interface LrclibItem {
@@ -643,19 +644,41 @@ function buildTtmlFromPaxsenixContent(lines: PaxsenixLineItem[]): string | null 
   return `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word"><body><div>${pNodes.join('')}</div></body></tt>`;
 }
 
+function isGenuineTtmlString(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const trimmed = text.replace(/^\uFEFF/, '').trim();
+  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return false;
+  }
+  return (
+    isTtmlText(trimmed) &&
+    (/<(?:[\w-]+:)?tt\b/i.test(trimmed) || /\b(?:[\w-]+:)?begin\s*=/i.test(trimmed))
+  );
+}
+
 /**
  * Extracts raw TTML XML from a text or JSON upstream response:
- * 1. Reads raw text first — if it starts with `<tt` or `<?xml`, uses it directly.
- * 2. Otherwise parses JSON and inspects `ttml`, `lyrics`, `data.ttml`, `data.lyrics`,
- *    `lyric`, `ttmlContent`, `content` (string or word-sync array).
+ * 1. Reads raw text first — if it is XML (not JSON) and starts with `<tt`, `<?xml`, or contains `<tt`/`begin=`, uses it directly.
+ * 2. Otherwise parses JSON and inspects `ttml`, `data.ttml`, `ttmlContent`, `data.ttmlContent`,
+ *    `content`, `data.content`, `lyrics`, `data.lyrics`, `lyric`, `data.lyric` (string or word-sync array).
  */
 function extractTtmlFromUpstreamResponse(
   rawText: string,
   parsedData: unknown,
-): { ttml: string | null; errorMessage?: string } {
-  const trimmed = (rawText ?? '').trim();
-  if (trimmed.startsWith('<tt') || trimmed.startsWith('<?xml') || isTtmlText(trimmed)) {
+): { ttml: string | null; plainTextFallback?: string; errorMessage?: string } {
+  const trimmed = (rawText ?? '').replace(/^\uFEFF/, '').trim();
+  if (
+    !trimmed.startsWith('{') &&
+    !trimmed.startsWith('[') &&
+    (trimmed.startsWith('<tt') || trimmed.startsWith('<?xml')) &&
+    isGenuineTtmlString(trimmed)
+  ) {
     return { ttml: trimmed };
+  }
+
+  if (Array.isArray(parsedData)) {
+    const built = buildTtmlFromPaxsenixContent(parsedData as PaxsenixLineItem[]);
+    if (built && isGenuineTtmlString(built)) return { ttml: built };
   }
 
   let json: Record<string, unknown> | null =
@@ -666,7 +689,10 @@ function extractTtmlFromUpstreamResponse(
   if (!json && trimmed) {
     try {
       const parsed = JSON.parse(trimmed) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (Array.isArray(parsed)) {
+        const built = buildTtmlFromPaxsenixContent(parsed as PaxsenixLineItem[]);
+        if (built && isGenuineTtmlString(built)) return { ttml: built };
+      } else if (parsed && typeof parsed === 'object') {
         json = parsed as Record<string, unknown>;
       }
     } catch {
@@ -675,37 +701,86 @@ function extractTtmlFromUpstreamResponse(
   }
 
   if (!json) {
-    return { ttml: null };
+    if (isGenuineTtmlString(trimmed)) {
+      return { ttml: trimmed };
+    }
+    return {
+      ttml: null,
+      plainTextFallback:
+        trimmed && !trimmed.startsWith('{') && !trimmed.startsWith('[') ? trimmed : undefined,
+    };
   }
 
   const dataObj =
     json.data && typeof json.data === 'object' && !Array.isArray(json.data)
       ? (json.data as Record<string, unknown>)
       : null;
+  const resultObj =
+    json.result && typeof json.result === 'object' && !Array.isArray(json.result)
+      ? (json.result as Record<string, unknown>)
+      : null;
+  const lyricsObj =
+    json.lyrics && typeof json.lyrics === 'object' && !Array.isArray(json.lyrics)
+      ? (json.lyrics as Record<string, unknown>)
+      : null;
 
+  // Always prefer raw TTML XML (.ttml / .ttmlContent / string .content) over .lrc / .elrc
   const stringCandidates = [
     json.ttml,
-    json.lyrics,
     dataObj?.ttml,
-    dataObj?.lyrics,
-    json.lyric,
+    resultObj?.ttml,
+    lyricsObj?.ttml,
     json.ttmlContent,
+    dataObj?.ttmlContent,
+    resultObj?.ttmlContent,
     typeof json.content === 'string' ? json.content : undefined,
     typeof dataObj?.content === 'string' ? dataObj.content : undefined,
+    typeof resultObj?.content === 'string' ? resultObj.content : undefined,
+    typeof json.lyrics === 'string' ? json.lyrics : undefined,
+    typeof dataObj?.lyrics === 'string' ? dataObj.lyrics : undefined,
+    json.lyric,
+    dataObj?.lyric,
   ];
 
+  let plainTextFallback: string | undefined;
   for (const cand of stringCandidates) {
-    if (typeof cand === 'string') {
-      const cTrim = cand.trim();
-      if (cTrim.startsWith('<tt') || cTrim.startsWith('<?xml') || isTtmlText(cTrim)) {
-        return { ttml: cTrim };
+    if (typeof cand !== 'string') continue;
+    const cTrim = cand.replace(/^\uFEFF/, '').trim();
+    if (!cTrim) continue;
+
+    if (cTrim.startsWith('{') || cTrim.startsWith('[')) {
+      try {
+        const nested = JSON.parse(cTrim) as unknown;
+        const nestedRes = extractTtmlFromUpstreamResponse(cTrim, nested);
+        if (nestedRes.ttml) return nestedRes;
+        if (!plainTextFallback && nestedRes.plainTextFallback) {
+          plainTextFallback = nestedRes.plainTextFallback;
+        }
+      } catch {
+        // Not valid nested JSON
       }
+      continue;
+    }
+
+    if (isGenuineTtmlString(cTrim)) {
+      return { ttml: cTrim };
+    }
+    if (!plainTextFallback) {
+      plainTextFallback = cTrim;
     }
   }
 
   if (Array.isArray(json.content)) {
     const built = buildTtmlFromPaxsenixContent(json.content as PaxsenixLineItem[]);
-    if (built) return { ttml: built };
+    if (built && isGenuineTtmlString(built)) return { ttml: built };
+  }
+  if (Array.isArray(dataObj?.content)) {
+    const built = buildTtmlFromPaxsenixContent(dataObj.content as PaxsenixLineItem[]);
+    if (built && isGenuineTtmlString(built)) return { ttml: built };
+  }
+  if (Array.isArray(json.data)) {
+    const built = buildTtmlFromPaxsenixContent(json.data as PaxsenixLineItem[]);
+    if (built && isGenuineTtmlString(built)) return { ttml: built };
   }
 
   const errMsg =
@@ -713,8 +788,10 @@ function extractTtmlFromUpstreamResponse(
       ? json.message
       : typeof json.error === 'string'
         ? json.error
-        : undefined;
-  return { ttml: null, errorMessage: errMsg };
+        : plainTextFallback
+          ? 'Upstream returned plain text without TTML timestamps'
+          : undefined;
+  return { ttml: null, plainTextFallback, errorMessage: errMsg };
 }
 
 function scoreItunesCandidate(
@@ -807,28 +884,34 @@ function scoreItunesCandidate(
     }
   }
 
-  let explicitScore = 0;
-  if (item.trackExplicitness === 'explicit') {
-    explicitScore = 350;
-  } else if (item.trackExplicitness === 'cleaned') {
-    explicitScore = 10;
-  }
-
-  return titleScore + artistScore + durationScore + albumScore + versionPenalty + explicitScore;
+  return titleScore + artistScore + durationScore + albumScore + versionPenalty;
 }
 
 async function discoverExplicitAppleMusicTracks(
   searchTerm: string,
 ): Promise<ItunesTrackResult[]> {
-  // Only scrape Apple Music web search when CapacitorHttp can bypass browser CORS
-  if (!getCapacitorHttp()) return [];
   try {
-    const res = await fetchRawResponse(
-      `https://music.apple.com/us/search?term=${encodeURIComponent(searchTerm)}`,
-      { timeoutMs: 5000 },
-    );
-    if (!res.ok || !res.rawText) return [];
-    const match = res.rawText.match(/id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/);
+    const appleSearchUrl = `https://music.apple.com/us/search?term=${encodeURIComponent(searchTerm)}`;
+    let html = '';
+
+    if (getCapacitorHttp()) {
+      const res = await fetchRawResponse(appleSearchUrl, { timeoutMs: 5000 });
+      if (!res.ok || !res.rawText) return [];
+      html = res.rawText;
+    } else if (isWebHttpHost()) {
+      const proxyRes = await fetchRawResponse<{ ok?: boolean; content?: string }>(
+        `/api/modules/fetch?url=${encodeURIComponent(appleSearchUrl)}`,
+        { timeoutMs: 6000 },
+      );
+      if (!proxyRes.ok || !proxyRes.data?.ok || typeof proxyRes.data.content !== 'string') {
+        return [];
+      }
+      html = proxyRes.data.content;
+    } else {
+      return [];
+    }
+
+    const match = html.match(/id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/);
     if (!match?.[1]) return [];
     const data = JSON.parse(match[1]) as unknown;
 
@@ -966,9 +1049,29 @@ async function queryBetterLyricsTtml(params: {
       if (!res) continue;
 
       const extracted = extractTtmlFromUpstreamResponse(res.rawText, res.data);
-      if (res.ok && extracted.ttml) {
+      const ttmlString = extracted.ttml;
+      const parsedCheck =
+        ttmlString && isGenuineTtmlString(ttmlString)
+          ? detectAndParseLyrics(ttmlString, attempt.d || durationSec)
+          : null;
+      const isVerifiedTtml = Boolean(
+        ttmlString &&
+          isTtmlText(ttmlString) &&
+          parsedCheck?.format === 'ttml' &&
+          parsedCheck.syncedLyrics &&
+          parsedCheck.syncedLyrics.length > 0,
+      );
+
+      if (res.ok && ttmlString && isVerifiedTtml) {
         const slug = normalizeLyricQueryString(`${attempt.s}-${attempt.a}`, true) || 'track';
-        const maskedCount = countMaskedProfanity(extracted.ttml);
+        const maskedCount = countMaskedProfanity(ttmlString);
+        const hasWordLevelSpans =
+          /<(?:[\w-]+:)?span\b[^>]*\b(?:[\w-]+:)?begin\s*=/i.test(ttmlString) ||
+          Boolean(
+            parsedCheck?.syncedLyrics?.some((line) => Boolean(line.words && line.words.length > 0)),
+          );
+        const wordSyncBonus = hasWordLevelSpans ? 200 : 0;
+        const explicitScore = maskedCount > 0 ? -300 : 150;
         return {
           id: `betterlyrics:${slug}:${attempt.d}`,
           source: 'betterlyrics',
@@ -984,15 +1087,19 @@ async function queryBetterLyricsTtml(params: {
               : attempt.a
                 ? 'title+artist'
                 : 'query',
-          trackExplicitness: maskedCount === 0 ? 'explicit' : 'cleaned',
-          hasWordSync: true,
-          isSynced: true,
-          score: maskedCount === 0 ? 600 : 470 - Math.min(80, maskedCount * 10),
-          inlineTtml: extracted.ttml,
+          trackExplicitness: maskedCount > 0 ? 'cleaned' : undefined,
+          hasWordSync: hasWordLevelSpans,
+          isSynced: isVerifiedTtml,
+          score: 500 + wordSyncBonus + explicitScore,
+          inlineTtml: ttmlString,
         };
       }
 
-      const apiReason = extracted.errorMessage || `HTTP ${res.status || 'network error'}`;
+      const apiReason =
+        extracted.errorMessage ||
+        (ttmlString && !isVerifiedTtml
+          ? 'BetterLyrics returned TTML without valid synced timestamps'
+          : `HTTP ${res.status || 'network error'}`);
       lastReason = apiReason;
 
       // If /getLyrics explicitly returned 401 (API key required) or 404, no need to spam /ttml/getLyrics
@@ -1006,6 +1113,16 @@ async function queryBetterLyricsTtml(params: {
   return null;
 }
 
+interface RankedAppleTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  durationSec?: number;
+  trackExplicitness?: string;
+  score: number;
+}
+
 async function queryPaxsenixTtml(params: {
   title: string;
   artist: string;
@@ -1013,7 +1130,7 @@ async function queryPaxsenixTtml(params: {
   durationSec: number;
   customQuery?: string;
   forceRefresh?: boolean;
-}): Promise<OnlineTtmlCandidate | null> {
+}): Promise<OnlineTtmlCandidate[]> {
   const { title, artist, album, durationSec, customQuery, forceRefresh = false } = params;
   const cleanTitle = stripTrackTitleNoise(title) || title;
   const unknownArtist = isUnknownMeta(artist, 'artist');
@@ -1022,9 +1139,9 @@ async function queryPaxsenixTtml(params: {
 
   const searchTerm =
     customQuery?.trim() || [cleanTitle, primaryArtist].filter(Boolean).join(' ');
-  if (!searchTerm) return null;
+  if (!searchTerm) return [];
 
-  const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&limit=10`;
+  const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&country=us&limit=10`;
   const itunesRes = await fetchRawResponse<{ results?: ItunesTrackResult[] }>(itunesUrl, {
     forceRefresh,
   });
@@ -1034,7 +1151,9 @@ async function queryPaxsenixTtml(params: {
   }
 
   let items = Array.isArray(itunesRes.data?.results) ? itunesRes.data.results : [];
-  const hasExplicitInItunes = items.some((x) => x.trackExplicitness === 'explicit');
+  const hasExplicitInItunes = items.some(
+    (x) => x.trackExplicitness === 'explicit' || x.explicit === true,
+  );
   if (!hasExplicitInItunes) {
     const discoveredExplicit = await discoverExplicitAppleMusicTracks(searchTerm);
     if (discoveredExplicit.length > 0) {
@@ -1043,64 +1162,124 @@ async function queryPaxsenixTtml(params: {
     }
   }
 
-  const rankedTracks = items
-    .map((item) => ({
-      id: item.trackId ? String(item.trackId) : '',
-      title: item.trackName?.trim() || '',
-      artist: item.artistName?.trim() || '',
-      album: item.collectionName?.trim() || undefined,
-      durationSec:
-        typeof item.trackTimeMillis === 'number' && item.trackTimeMillis > 0
-          ? Math.round(item.trackTimeMillis / 1000)
-          : undefined,
-      trackExplicitness: item.trackExplicitness,
-      score: scoreItunesCandidate(
-        item,
-        cleanTitle,
-        primaryArtist,
-        !unknownAlbum && album ? album : '',
-        durationSec,
-        customQuery || '',
-      ),
-    }))
-    .filter((c) => Boolean(c.id) && c.score > 20)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 3);
+  const targetRequestedClean = /\b(?:clean|radio edit|edited)\b/i.test(
+    `${title} ${customQuery || ''}`,
+  );
+
+  const resolveExplicitness = (item: ItunesTrackResult): string | undefined => {
+    if (item.trackExplicitness) return item.trackExplicitness;
+    if (item.explicit === true) return 'explicit';
+    return undefined;
+  };
+
+  const explicitTier = (explicitness?: string): number => {
+    if (explicitness === 'explicit') return 2;
+    if (explicitness === 'cleaned') return targetRequestedClean ? 2 : 0;
+    return 1;
+  };
+
+  const dedupedById = new Map<string, RankedAppleTrack>();
+  for (const item of items) {
+    const id = item.trackId ? String(item.trackId) : '';
+    if (!id) continue;
+    const relevanceScore = scoreItunesCandidate(
+      item,
+      cleanTitle,
+      primaryArtist,
+      !unknownAlbum && album ? album : '',
+      durationSec,
+      customQuery || '',
+    );
+    if (relevanceScore <= 20) continue;
+    const existing = dedupedById.get(id);
+    if (!existing || relevanceScore > existing.score) {
+      dedupedById.set(id, {
+        id,
+        title: item.trackName?.trim() || '',
+        artist: item.artistName?.trim() || '',
+        album: item.collectionName?.trim() || undefined,
+        durationSec:
+          typeof item.trackTimeMillis === 'number' && item.trackTimeMillis > 0
+            ? Math.round(item.trackTimeMillis / 1000)
+            : undefined,
+        trackExplicitness: resolveExplicitness(item),
+        score: relevanceScore,
+      });
+    }
+  }
+
+  const rankedTracks = Array.from(dedupedById.values())
+    .sort((a, b) => {
+      const tierDiff = explicitTier(b.trackExplicitness) - explicitTier(a.trackExplicitness);
+      if (tierDiff !== 0) return tierDiff;
+      return b.score - a.score;
+    })
+    .slice(0, 6);
 
   if (rankedTracks.length === 0) {
     throw new Error('No matching Apple Music ID found');
   }
 
+  const selectedTracks = rankedTracks.slice(0, 4);
   let lastReason: string | null = null;
-  for (const candidate of rankedTracks.slice(0, 2)) {
+
+  const fetchCandidateTtml = async (
+    candidate: RankedAppleTrack,
+  ): Promise<OnlineTtmlCandidate | null> => {
     const paxEndpoints = [
+      `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}&ttml=true&v=2`,
       `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}&ttml=true`,
       `https://lyrics.paxsenix.org/apple-music/lyrics?id=${encodeURIComponent(candidate.id)}`,
     ];
+    if (isWebHttpHost() && !getCapacitorHttp()) {
+      paxEndpoints.push(
+        `/api/lyrics/paxsenix?id=${encodeURIComponent(candidate.id)}&title=${encodeURIComponent(candidate.title || cleanTitle)}&artist=${encodeURIComponent(candidate.artist || primaryArtist)}&duration=${durationSec}`,
+      );
+    }
+
+    let plainFallbackCandidate: OnlineTtmlCandidate | null = null;
 
     for (const paxUrl of paxEndpoints) {
       try {
         const res = await fetchRawResponse(paxUrl, { forceRefresh });
         const extracted = extractTtmlFromUpstreamResponse(res.rawText, res.data);
+        const ttmlString = extracted.ttml;
+        const parsedCheck =
+          ttmlString && isGenuineTtmlString(ttmlString)
+            ? detectAndParseLyrics(ttmlString, candidate.durationSec || durationSec)
+            : null;
+        const isVerifiedTtml = Boolean(
+          ttmlString &&
+            isTtmlText(ttmlString) &&
+            parsedCheck?.format === 'ttml' &&
+            parsedCheck.syncedLyrics &&
+            parsedCheck.syncedLyrics.length > 0,
+        );
 
-        if (res.ok && extracted.ttml) {
+        if (res.ok && ttmlString && isVerifiedTtml) {
           const diff =
             durationSec > 0 && candidate.durationSec
               ? Math.abs(Math.round(candidate.durationSec) - durationSec)
               : undefined;
-          const maskedCount = countMaskedProfanity(extracted.ttml);
-          const isExplicit = candidate.trackExplicitness === 'explicit' && maskedCount === 0;
-          const explicitBonus = isExplicit
-            ? 160
-            : maskedCount === 0
-              ? 80
-              : -Math.min(80, maskedCount * 10);
+          const maskedCount = countMaskedProfanity(ttmlString);
+          const hasWordLevelSpans =
+            /<(?:[\w-]+:)?span\b[^>]*\b(?:[\w-]+:)?begin\s*=/i.test(ttmlString) ||
+            Boolean(
+              parsedCheck?.syncedLyrics?.some((line) => Boolean(line.words && line.words.length > 0)),
+            );
+          const wordSyncBonus = hasWordLevelSpans ? 200 : 0;
+          const isCleanedOrMasked = maskedCount > 0 || candidate.trackExplicitness === 'cleaned';
+          const explicitBonus = isCleanedOrMasked
+            ? -300
+            : candidate.trackExplicitness === 'explicit'
+              ? 250
+              : 0;
 
           return {
             id: `paxsenix:${candidate.id}`,
             source: 'paxsenix',
             platformId: candidate.id,
-            rawLyricFile: `paxsenix-${candidate.id}.ttml`,
+            rawLyricFile: `paxsenix-${candidate.id}${hasWordLevelSpans ? '' : '-line'}.ttml`,
             title: candidate.title || cleanTitle,
             artists: candidate.artist
               ? [candidate.artist]
@@ -1116,25 +1295,83 @@ async function queryPaxsenixTtml(params: {
                 : customQuery
                   ? 'query'
                   : 'title+artist',
-            trackExplicitness: candidate.trackExplicitness,
-            hasWordSync: true,
-            isSynced: true,
-            score: 520 + explicitBonus - (diff ?? 0) * 5,
-            inlineTtml: extracted.ttml,
+            trackExplicitness:
+              maskedCount > 0 ? 'cleaned' : candidate.trackExplicitness,
+            hasWordSync: hasWordLevelSpans,
+            isSynced: isVerifiedTtml,
+            score: 500 + wordSyncBonus + explicitBonus - (diff ?? 0) * 5,
+            inlineTtml: ttmlString,
           };
         }
 
-        lastReason = extracted.errorMessage || `HTTP ${res.status || 'network error'}`;
+        if (res.ok && !ttmlString && extracted.plainTextFallback && !plainFallbackCandidate) {
+          const diff =
+            durationSec > 0 && candidate.durationSec
+              ? Math.abs(Math.round(candidate.durationSec) - durationSec)
+              : undefined;
+          const maskedCount = countMaskedProfanity(extracted.plainTextFallback);
+          plainFallbackCandidate = {
+            id: `paxsenix:${candidate.id}`,
+            source: 'paxsenix',
+            platformId: candidate.id,
+            rawLyricFile: `paxsenix-${candidate.id}.txt`,
+            title: candidate.title || cleanTitle,
+            artists: candidate.artist
+              ? [candidate.artist]
+              : primaryArtist
+                ? [primaryArtist]
+                : [],
+            album: candidate.album || (!unknownAlbum ? album : undefined),
+            duration: candidate.durationSec,
+            durationDiffSec: diff,
+            matchType: 'title+artist',
+            trackExplicitness:
+              maskedCount > 0 ? 'cleaned' : candidate.trackExplicitness,
+            hasWordSync: false,
+            isSynced: false,
+            score: maskedCount > 0 || candidate.trackExplicitness === 'cleaned' ? -290 : 10,
+            inlineLrcOrPlain: extracted.plainTextFallback,
+          };
+        }
+
+        lastReason =
+          extracted.errorMessage ||
+          (ttmlString && !isVerifiedTtml
+            ? 'Paxsenix returned TTML without valid synced timestamps'
+            : `HTTP ${res.status || 'network error'}`);
       } catch (err) {
         lastReason = err instanceof Error ? err.message : String(err);
       }
     }
+
+    return plainFallbackCandidate;
+  };
+
+  const settled = await Promise.allSettled(selectedTracks.map((c) => fetchCandidateTtml(c)));
+  const candidatesOut: OnlineTtmlCandidate[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled' && res.value) {
+      candidatesOut.push(res.value);
+    } else if (res.status === 'rejected' && !lastReason) {
+      lastReason = res.reason instanceof Error ? res.reason.message : String(res.reason);
+    }
+  }
+
+  candidatesOut.sort((a, b) => {
+    if (Boolean(b.isSynced) !== Boolean(a.isSynced)) {
+      return b.isSynced ? 1 : -1;
+    }
+    return b.score - a.score;
+  });
+
+  if (candidatesOut.length > 0) {
+    return candidatesOut;
   }
 
   if (lastReason) {
     throw new Error(lastReason);
   }
-  return null;
+  return [];
 }
 
 function buildLrclibCandidate(
@@ -1381,68 +1618,64 @@ export async function searchOnlineTtmlMatches(params: {
     };
   }
 
-  // 1. BetterLyrics Primary (lyrics-api.boidu.dev)
-  emitStatus('Searching Apple Music TTML (BetterLyrics)...');
-  let boiduMatch: OnlineTtmlCandidate | null = null;
-  try {
-    boiduMatch = await queryBetterLyricsTtml({
+  // 1 & 2. Run BetterLyrics and Paxsenix multi-match Apple Music TTML in parallel
+  emitStatus('Searching Apple Music TTML (BetterLyrics & Paxsenix)...');
+  const [boiduOutcome, paxOutcome] = await Promise.allSettled([
+    queryBetterLyricsTtml({
       title,
       artist,
       album,
       durationSec,
       customQuery,
       forceRefresh,
-    });
-    if (boiduMatch) {
-      matches.push(boiduMatch);
+    }),
+    queryPaxsenixTtml({
+      title,
+      artist,
+      album,
+      durationSec,
+      customQuery,
+      forceRefresh,
+    }),
+  ]);
+
+  if (boiduOutcome.status === 'fulfilled') {
+    if (boiduOutcome.value) {
+      matches.push(boiduOutcome.value);
     } else {
       const reason = 'BetterLyrics: No TTML returned';
       appleErrors.push(reason);
       errors.push(reason);
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+  } else {
+    const msg =
+      boiduOutcome.reason instanceof Error
+        ? boiduOutcome.reason.message
+        : String(boiduOutcome.reason);
     const reason = `BetterLyrics: ${msg}`;
     appleErrors.push(reason);
     errors.push(reason);
   }
 
-  const boiduUncensored = Boolean(
-    boiduMatch && boiduMatch.inlineTtml && countMaskedProfanity(boiduMatch.inlineTtml) === 0,
-  );
-
-  // 2. Paxsenix Fallback (itunes.apple.com -> lyrics.paxsenix.org/apple-music/lyrics)
-  if (!boiduUncensored || includeAlternatives) {
-    emitStatus(
-      boiduMatch
-        ? 'Checking Paxsenix Apple Music TTML...'
-        : 'BetterLyrics missed · Checking Paxsenix Apple Music TTML...',
-    );
-    try {
-      const paxMatch = await queryPaxsenixTtml({
-        title,
-        artist,
-        album,
-        durationSec,
-        customQuery,
-        forceRefresh,
-      });
-      if (paxMatch) {
-        matches.push(paxMatch);
-      } else {
-        const reason = 'Paxsenix: No TTML returned';
-        appleErrors.push(reason);
-        errors.push(reason);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const reason = `Paxsenix: ${msg}`;
+  if (paxOutcome.status === 'fulfilled') {
+    if (paxOutcome.value.length > 0) {
+      matches.push(...paxOutcome.value);
+    } else {
+      const reason = 'Paxsenix: No TTML returned';
       appleErrors.push(reason);
       errors.push(reason);
     }
+  } else {
+    const msg =
+      paxOutcome.reason instanceof Error
+        ? paxOutcome.reason.message
+        : String(paxOutcome.reason);
+    const reason = `Paxsenix: ${msg}`;
+    appleErrors.push(reason);
+    errors.push(reason);
   }
 
-  const foundAppleTtml = matches.length > 0;
+  const foundAppleTtml = matches.some((m) => m.source !== 'lrclib' && Boolean(m.isSynced));
 
   // 3. LRCLIB Fallback if no Apple Music TTML found (or to gather manual alternatives)
   if (!foundAppleTtml || includeAlternatives) {
@@ -1468,9 +1701,12 @@ export async function searchOnlineTtmlMatches(params: {
   }
 
   matches.sort((a, b) => {
-    const aTtml = a.source !== 'lrclib' ? 1 : 0;
-    const bTtml = b.source !== 'lrclib' ? 1 : 0;
+    const aTtml = a.source !== 'lrclib' && a.isSynced ? 1 : 0;
+    const bTtml = b.source !== 'lrclib' && b.isSynced ? 1 : 0;
     if (bTtml !== aTtml) return bTtml - aTtml;
+    if (Boolean(b.isSynced) !== Boolean(a.isSynced)) {
+      return b.isSynced ? 1 : -1;
+    }
     return b.score - a.score;
   });
 
@@ -1487,9 +1723,9 @@ export async function searchOnlineTtmlMatches(params: {
 
   const summary =
     matches.length > 0
-      ? matches[0].source === 'betterlyrics'
+      ? matches[0].source === 'betterlyrics' && matches[0].isSynced
         ? `Apple Music TTML succeeded (BetterLyrics)${matches.length > 1 ? ` · +${matches.length - 1} alternatives` : ''}`
-        : matches[0].source === 'paxsenix'
+        : matches[0].source === 'paxsenix' && matches[0].isSynced
           ? `Apple Music${matches[0].trackExplicitness === 'explicit' ? ' Explicit' : ''} TTML succeeded (Paxsenix)${matches.length > 1 ? ` · +${matches.length - 1} alternatives` : ''}`
           : `Fell back to LRCLIB (${appleErrors.join(' · ') || 'No Apple Music TTML match'}) · ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`
       : 'No matching lyrics found for this track and duration.';

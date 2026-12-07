@@ -15,7 +15,7 @@ import {
 import { motion } from 'motion/react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LyricLine, Track } from '../types/audio';
-import { detectAndParseLyrics, formatTime } from '../utils/audioMetadata';
+import { detectAndParseLyrics, formatTime, isTtmlText } from '../utils/audioMetadata';
 import type { OnlineTtmlCandidate } from '../utils/onlineLyrics';
 import { lockPortraitOrientation, unlockScreenOrientation } from '../utils/orientation';
 import { Artwork } from './Artwork';
@@ -64,6 +64,19 @@ interface SyncedLyricRowProps {
   registerRef: (index: number, el: HTMLButtonElement | null) => void;
 }
 
+function toSeconds(sec: number | undefined, ms: number | undefined, trackDuration?: number): number | undefined {
+  if (typeof sec === 'number' && Number.isFinite(sec)) {
+    if (sec > 36000 && (!trackDuration || trackDuration <= 36000)) {
+      return sec / 1000;
+    }
+    return sec;
+  }
+  if (typeof ms === 'number' && Number.isFinite(ms)) {
+    return ms / 1000;
+  }
+  return undefined;
+}
+
 const SyncedLyricRow = memo(function SyncedLyricRow({
   line,
   index,
@@ -78,16 +91,8 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
   onSelectLine,
   registerRef,
 }: SyncedLyricRowProps) {
-  const lineStartSec =
-    typeof line.startTime === 'number' && Number.isFinite(line.startTime)
-      ? line.startTime
-      : line.timeMs / 1000;
-  const lineEndSec =
-    typeof line.endTime === 'number' && Number.isFinite(line.endTime)
-      ? line.endTime
-      : line.endMs !== undefined
-        ? line.endMs / 1000
-        : nextLineStartSec;
+  const lineStartSec = toSeconds(line.startTime, line.timeMs) ?? 0;
+  const lineEndSec = toSeconds(line.endTime, line.endMs) ?? nextLineStartSec;
 
   const hasWordTiming =
     isCurrent &&
@@ -98,17 +103,12 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
   const spacingClass =
     index === 0 ? '' : line.stanzaBreakBefore ? 'mt-8' : 'mt-2.5';
 
-  const opacityClass = isCurrent
-    ? 'opacity-100'
-    : isNextUp
-      ? 'opacity-55 hover:opacity-85'
-      : isPast
-        ? distance <= 2
-          ? 'opacity-26 hover:opacity-65'
-          : 'opacity-18 hover:opacity-60'
-        : distance <= 3
-          ? 'opacity-42 hover:opacity-80'
-          : 'opacity-26 hover:opacity-70';
+  const activeColor = line.isBackground ? 'rgba(255, 255, 255, 0.92)' : '#ffffff';
+  const inactiveColor = 'rgba(255, 255, 255, 0.3)';
+  const lyricsFontStyle = {
+    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif',
+    fontWeight: 700,
+  } as const;
 
   return (
     <div className={spacingClass}>
@@ -116,31 +116,33 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
         ref={(el) => registerRef(index, el)}
         type="button"
         onClick={() => onSelectLine(index, lineStartSec)}
-        className={`block w-full text-left px-3 py-2 -mx-3 rounded-2xl transition-opacity duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/50 ${opacityClass} ${
+        style={{
+          ...lyricsFontStyle,
+          color: isCurrent ? activeColor : inactiveColor,
+        }}
+        className={`block w-full text-left px-3 py-2 -mx-3 rounded-2xl transition-[color] duration-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/50 ${
+          isCurrent
+            ? 'text-white'
+            : isNextUp
+              ? 'text-white/30 hover:text-white/75'
+              : isPast
+                ? 'text-white/30 hover:text-white/70'
+                : 'text-white/30 hover:text-white/75'
+        } ${
           line.isBackground
-            ? 'text-[17px] sm:text-[20px] leading-[1.22] font-bold italic tracking-tight pl-6'
-            : 'text-[22px] sm:text-[26px] leading-[1.18] font-bold tracking-tight text-white'
+            ? 'text-[17px] sm:text-[20px] leading-snug font-bold italic pl-6'
+            : 'text-[22px] sm:text-[26px] leading-snug font-bold'
         }`}
       >
         {hasWordTiming && line.words ? (
-          <span className="font-bold tracking-tight">
+          <span>
             {line.words.map((word, wIdx) => {
-              const wordStart =
-                typeof word.startTime === 'number' && Number.isFinite(word.startTime)
-                  ? word.startTime
-                  : word.timeMs / 1000;
+              const wordStart = toSeconds(word.startTime, word.timeMs) ?? lineStartSec;
               const nextWord = line.words![wIdx + 1];
               const nextWordStart = nextWord
-                ? typeof nextWord.startTime === 'number' && Number.isFinite(nextWord.startTime)
-                  ? nextWord.startTime
-                  : nextWord.timeMs / 1000
+                ? toSeconds(nextWord.startTime, nextWord.timeMs)
                 : undefined;
-              const rawWordEnd =
-                typeof word.endTime === 'number' && Number.isFinite(word.endTime)
-                  ? word.endTime
-                  : word.endMs !== undefined
-                    ? word.endMs / 1000
-                    : undefined;
+              const rawWordEnd = toSeconds(word.endTime, word.endMs);
               const wordEnd =
                 rawWordEnd !== undefined && rawWordEnd > wordStart
                   ? rawWordEnd
@@ -152,7 +154,11 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
 
               if (activeTimeSec >= wordEnd) {
                 return (
-                  <span key={`${wordStart}-${wIdx}`} className="font-bold text-white">
+                  <span
+                    key={`${wordStart}-${wIdx}`}
+                    className="text-white"
+                    style={{ color: '#ffffff' }}
+                  >
                     {word.text}
                   </span>
                 );
@@ -160,7 +166,11 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
 
               if (activeTimeSec < wordStart) {
                 return (
-                  <span key={`${wordStart}-${wIdx}`} className="font-bold text-white/38">
+                  <span
+                    key={`${wordStart}-${wIdx}`}
+                    className="text-white/30"
+                    style={{ color: 'rgba(255, 255, 255, 0.3)' }}
+                  >
                     {word.text}
                   </span>
                 );
@@ -173,9 +183,8 @@ const SyncedLyricRow = memo(function SyncedLyricRow({
               return (
                 <span
                   key={`${wordStart}-${wIdx}`}
-                  className="font-bold"
                   style={{
-                    backgroundImage: `linear-gradient(90deg, #ffffff ${sweepPct}%, rgba(255,255,255,0.38) ${Math.min(100, sweepPct + 8)}%)`,
+                    backgroundImage: `linear-gradient(90deg, #ffffff ${sweepPct}%, rgba(255, 255, 255, 0.3) ${Math.min(100, sweepPct + 8)}%)`,
                     WebkitBackgroundClip: 'text',
                     backgroundClip: 'text',
                     WebkitTextFillColor: 'transparent',
@@ -228,7 +237,7 @@ export function LyricsView({
   loadingOnlineFile,
   onlineMatches,
   activeOnlineFile,
-  onlineErrorLogs,
+  onlineErrorLogs: _onlineErrorLogs,
   onlineMessage,
   getPlaybackSnapshot,
   onTogglePlay,
@@ -236,7 +245,7 @@ export function LyricsView({
   onSaveLyrics,
   onSearchOnline,
   onSelectOnlineMatch,
-  onClearOnlineErrorLogs,
+  onClearOnlineErrorLogs: _onClearOnlineErrorLogs,
   onDismissOnlineMessage,
   onChangeLyricsOffset,
   onClose,
@@ -253,6 +262,8 @@ export function LyricsView({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const userScrolledRef = useRef(false);
+  const isPointerDraggingRef = useRef(false);
+  const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
   const seekHoldRef = useRef<{
     targetSec: number;
@@ -261,13 +272,21 @@ export function LyricsView({
     maxUntil: number;
   } | null>(null);
 
+  const latestCurrentTimeRef = useRef(currentTime);
+  latestCurrentTimeRef.current = currentTime;
+
   useEffect(() => {
     setIsEditing(false);
     setShowMatchesDrawer(false);
     setImportError(null);
     userScrolledRef.current = false;
+    isPointerDraggingRef.current = false;
+    pointerDownPosRef.current = null;
+    lineRefs.current = [];
     setIsUserScrolling(false);
     seekHoldRef.current = null;
+    const snap = getPlaybackSnapshot();
+    setLiveTimeSec(snap.time > 0 || latestCurrentTimeRef.current === 0 ? snap.time : latestCurrentTimeRef.current);
     if (track) {
       const cleanArtist =
         track.artist && track.artist.toLowerCase() !== 'unknown artist' ? track.artist : '';
@@ -275,7 +294,7 @@ export function LyricsView({
     } else {
       setSearchQueryInput('');
     }
-  }, [track?.id]);
+  }, [track?.id, getPlaybackSnapshot]);
 
   useEffect(() => {
     if (!isEditing) {
@@ -298,16 +317,57 @@ export function LyricsView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const syncedLines = track?.syncedLyrics;
+  const syncedLines = useMemo(() => {
+    let rawLines = track?.syncedLyrics;
+    if (
+      track?.lyricsRaw &&
+      (!rawLines || rawLines.length === 0 || isTtmlText(track.lyricsRaw))
+    ) {
+      const parsed = detectAndParseLyrics(track.lyricsRaw, track.duration);
+      if (parsed.syncedLyrics && parsed.syncedLyrics.length > 0) {
+        rawLines = parsed.syncedLyrics;
+      }
+    }
+    if (!rawLines || rawLines.length === 0) return undefined;
+
+    return rawLines.map((line, idx, arr) => {
+      const startTime = toSeconds(line.startTime, line.timeMs, track?.duration) ?? 0;
+      const nextLine = arr[idx + 1];
+      const nextStart = nextLine
+        ? toSeconds(nextLine.startTime, nextLine.timeMs, track?.duration)
+        : undefined;
+      const rawEnd = toSeconds(line.endTime, line.endMs, track?.duration);
+      const endTime =
+        rawEnd !== undefined && rawEnd > startTime
+          ? rawEnd
+          : nextStart !== undefined && nextStart > startTime
+            ? nextStart
+            : track?.duration && Number.isFinite(track.duration) && track.duration > startTime
+              ? track.duration
+              : startTime + 5;
+      return {
+        ...line,
+        startTime,
+        endTime,
+        timeMs: Number.isFinite(line.timeMs) ? line.timeMs : Math.round(startTime * 1000),
+        endMs: Number.isFinite(endTime) ? Math.round(endTime * 1000) : line.endMs,
+      };
+    });
+  }, [track?.syncedLyrics, track?.lyricsRaw, track?.duration]);
+
   const hasSynced = Boolean(syncedLines && syncedLines.length > 0);
 
-  // Sync liveTimeSec directly to audio.currentTime when paused or on external updates
+  useEffect(() => {
+    lineRefs.current.length = syncedLines?.length ?? 0;
+  }, [syncedLines]);
+
+  // Sync liveTimeSec directly to audio.currentTime when paused, when lyrics load, or on external updates
   useEffect(() => {
     const hold = seekHoldRef.current;
     if (hold) {
       const nowPerf = performance.now();
       const snap = getPlaybackSnapshot();
-      const actualSec = snap.time;
+      const actualSec = snap.time > 0 || currentTime === 0 ? snap.time : currentTime;
       if (
         !snap.seeking &&
         nowPerf >= hold.minUntil &&
@@ -324,18 +384,22 @@ export function LyricsView({
 
     if (!isPlaying) {
       setLiveTimeSec(currentTime);
+    } else {
+      const snap = getPlaybackSnapshot();
+      setLiveTimeSec(snap.time > 0 || currentTime === 0 ? snap.time : currentTime);
     }
-  }, [currentTime, isPlaying, getPlaybackSnapshot]);
+  }, [currentTime, isPlaying, hasSynced, getPlaybackSnapshot]);
 
-  // 60fps animation frame reader polling live audio.currentTime while playing synced lyrics
+  // 60fps animation frame reader polling live audio.currentTime while playing
   useEffect(() => {
-    if (!isPlaying || !hasSynced || isEditing) return;
+    if (!isPlaying || isEditing) return;
     let rafId = 0;
 
     const tick = () => {
       const nowPerf = performance.now();
       const snap = getPlaybackSnapshot();
-      const actualSec = snap.time;
+      const propTime = latestCurrentTimeRef.current;
+      const actualSec = snap.time > 0 || propTime === 0 ? snap.time : propTime;
       const hold = seekHoldRef.current;
 
       if (hold) {
@@ -359,7 +423,7 @@ export function LyricsView({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, hasSynced, isEditing, getPlaybackSnapshot]);
+  }, [isPlaying, isEditing, getPlaybackSnapshot]);
 
   const lyricOffsetSec = lyricsOffsetMs / 1000;
   const effectiveTimeSec = liveTimeSec + lyricOffsetSec;
@@ -381,22 +445,12 @@ export function LyricsView({
 
     for (let i = 0; i < syncedLines.length; i++) {
       const line = syncedLines[i];
-      const lineStart =
-        typeof line.startTime === 'number' && Number.isFinite(line.startTime)
-          ? line.startTime
-          : line.timeMs / 1000;
+      const lineStart = toSeconds(line.startTime, line.timeMs, track?.duration) ?? 0;
       const nextLine = syncedLines[i + 1];
       const nextStart = nextLine
-        ? typeof nextLine.startTime === 'number' && Number.isFinite(nextLine.startTime)
-          ? nextLine.startTime
-          : nextLine.timeMs / 1000
+        ? toSeconds(nextLine.startTime, nextLine.timeMs, track?.duration)
         : undefined;
-      const explicitEnd =
-        typeof line.endTime === 'number' && Number.isFinite(line.endTime)
-          ? line.endTime
-          : line.endMs !== undefined
-            ? line.endMs / 1000
-            : undefined;
+      const explicitEnd = toSeconds(line.endTime, line.endMs, track?.duration);
       const lineEnd =
         explicitEnd !== undefined && explicitEnd > lineStart
           ? explicitEnd
@@ -428,16 +482,9 @@ export function LyricsView({
     if (lastStarted >= 0) {
       const prevLine = syncedLines[lastStarted];
       const nextLine = syncedLines[lastStarted + 1];
-      const prevEnd =
-        typeof prevLine.endTime === 'number' && Number.isFinite(prevLine.endTime)
-          ? prevLine.endTime
-          : prevLine.endMs !== undefined
-            ? prevLine.endMs / 1000
-            : undefined;
+      const prevEnd = toSeconds(prevLine.endTime, prevLine.endMs, track?.duration);
       const nextStart = nextLine
-        ? typeof nextLine.startTime === 'number' && Number.isFinite(nextLine.startTime)
-          ? nextLine.startTime
-          : nextLine.timeMs / 1000
+        ? toSeconds(nextLine.startTime, nextLine.timeMs, track?.duration)
         : undefined;
       const gapLength =
         prevEnd !== undefined && nextStart !== undefined ? nextStart - prevEnd : 0;
@@ -454,36 +501,51 @@ export function LyricsView({
     }
 
     return empty;
-  }, [syncedLines, effectiveTimeSec]);
+  }, [syncedLines, effectiveTimeSec, track?.duration]);
 
-  const scrollLineToSweetSpot = useCallback((index: number, behavior: ScrollBehavior = 'smooth') => {
-    const container = scrollContainerRef.current;
+  const scrollLineToCenter = useCallback((index: number, behavior: ScrollBehavior = 'smooth') => {
     const targetEl = lineRefs.current[index];
-    if (!container || !targetEl) return;
-
-    const containerHeight = container.clientHeight;
-    const elTop = targetEl.offsetTop;
-    const elHeight = targetEl.offsetHeight;
-    const desiredTop = Math.max(0, elTop - containerHeight * 0.36 + elHeight / 2);
+    if (!targetEl) return;
 
     try {
-      container.scrollTo({
-        top: desiredTop,
+      targetEl.scrollIntoView({
         behavior,
+        block: 'center',
+        inline: 'nearest',
       });
     } catch {
-      container.scrollTop = desiredTop;
+      targetEl.scrollIntoView(false);
     }
   }, []);
 
-  // Auto-follow active line inside dedicated scroll stage
+  const scrollTargetIndexRef = useRef(scrollTargetIndex);
+  scrollTargetIndexRef.current = scrollTargetIndex;
+
+  // Auto-follow active line smoothly inside the Lyrics scroll container
   useEffect(() => {
     if (!hasSynced || isEditing || scrollTargetIndex < 0) return;
-    if (userScrolledRef.current) return;
-    scrollLineToSweetSpot(scrollTargetIndex, 'smooth');
-  }, [scrollTargetIndex, hasSynced, isEditing, scrollLineToSweetSpot]);
+    if (userScrolledRef.current || isPointerDraggingRef.current) return;
+    const rafId = requestAnimationFrame(() => {
+      if (!userScrolledRef.current && !isPointerDraggingRef.current) {
+        scrollLineToCenter(scrollTargetIndex, 'smooth');
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [track?.id, scrollTargetIndex, hasSynced, isEditing, scrollLineToCenter]);
 
-  const handleManualScrollIntent = () => {
+  // Re-center once after modal entrance animation finishes if opened mid-song
+  useEffect(() => {
+    if (!hasSynced || isEditing) return;
+    const timer = window.setTimeout(() => {
+      const idx = scrollTargetIndexRef.current;
+      if (idx >= 0 && !userScrolledRef.current && !isPointerDraggingRef.current) {
+        scrollLineToCenter(idx, 'smooth');
+      }
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [track?.id, hasSynced, isEditing, scrollLineToCenter]);
+
+  const handleManualScrollIntent = useCallback(() => {
     if (!userScrolledRef.current) {
       userScrolledRef.current = true;
       setIsUserScrolling(true);
@@ -492,15 +554,20 @@ export function LyricsView({
     scrollTimerRef.current = window.setTimeout(() => {
       userScrolledRef.current = false;
       setIsUserScrolling(false);
+      const latestIdx = scrollTargetIndexRef.current;
+      if (latestIdx >= 0 && !isPointerDraggingRef.current) {
+        requestAnimationFrame(() => scrollLineToCenter(latestIdx, 'smooth'));
+      }
     }, 4500);
-  };
+  }, [scrollLineToCenter]);
 
   const handleResumeSync = () => {
     if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
     userScrolledRef.current = false;
+    isPointerDraggingRef.current = false;
     setIsUserScrolling(false);
     if (scrollTargetIndex >= 0) {
-      scrollLineToSweetSpot(scrollTargetIndex, 'smooth');
+      requestAnimationFrame(() => scrollLineToCenter(scrollTargetIndex, 'smooth'));
     } else if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -510,6 +577,7 @@ export function LyricsView({
     (index: number, startTimeSec: number) => {
       if (scrollTimerRef.current) window.clearTimeout(scrollTimerRef.current);
       userScrolledRef.current = false;
+      isPointerDraggingRef.current = false;
       setIsUserScrolling(false);
 
       // Optimistic lock so line highlights instantaneously without bouncing during async audio seek
@@ -522,10 +590,10 @@ export function LyricsView({
         maxUntil: nowPerf + 950,
       };
       setLiveTimeSec(targetSec);
-      scrollLineToSweetSpot(index, 'smooth');
+      requestAnimationFrame(() => scrollLineToCenter(index, 'smooth'));
       onSeek(targetSec);
     },
-    [lyricOffsetSec, onSeek, scrollLineToSweetSpot],
+    [lyricOffsetSec, onSeek, scrollLineToCenter],
   );
 
   const registerLineRef = useCallback((index: number, el: HTMLButtonElement | null) => {
@@ -771,31 +839,6 @@ export function LyricsView({
           </div>
         )}
 
-        {/* Online Lookup Error Log inside modal */}
-        {onlineErrorLogs.length > 0 && (
-          <div className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-white/[0.14] bg-white/[0.03]">
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-white/75">
-                Online Lookup Log
-              </span>
-              <button
-                type="button"
-                onClick={onClearOnlineErrorLogs}
-                className="text-[11px] text-white/50 hover:text-white underline underline-offset-4"
-              >
-                Clear
-              </button>
-            </div>
-            <div className="max-h-20 overflow-y-auto oled-scrollbar space-y-1">
-              {onlineErrorLogs.map((entry, idx) => (
-                <p key={`${idx}-${entry.slice(0, 16)}`} className="text-[11px] font-mono text-white/65 break-all">
-                  {entry}
-                </p>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Online Lyrics Search Box & Matching Results (when lyrics are already displayed) */}
         {hasAnyLyrics && !isEditing && (showMatchesDrawer || onlineMatches.length > 0 || isSearchingOnline) && (
           <div className="shrink-0 border-b border-white/[0.12]">
@@ -915,9 +958,9 @@ export function LyricsView({
                             </span>
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/60">
                               {candidate.hasWordSync
-                                ? 'TTML'
+                                ? 'TTML / Word'
                                 : candidate.isSynced
-                                  ? 'LRC'
+                                  ? 'Line / LRC'
                                   : 'Text'}
                             </span>
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/50">
@@ -1071,9 +1114,9 @@ export function LyricsView({
                                 </span>
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/60">
                                   {candidate.hasWordSync
-                                    ? 'TTML'
+                                    ? 'TTML / Word'
                                     : candidate.isSynced
-                                      ? 'LRC'
+                                      ? 'Line / LRC'
                                       : 'Text'}
                                 </span>
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/50">
@@ -1154,12 +1197,31 @@ export function LyricsView({
                 ref={scrollContainerRef}
                 onWheel={handleManualScrollIntent}
                 onTouchMove={handleManualScrollIntent}
+                onPointerDown={(e) => {
+                  pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+                }}
+                onPointerMove={(e) => {
+                  const down = pointerDownPosRef.current;
+                  if (!down) return;
+                  if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) {
+                    isPointerDraggingRef.current = true;
+                    handleManualScrollIntent();
+                  }
+                }}
+                onPointerUp={() => {
+                  pointerDownPosRef.current = null;
+                  isPointerDraggingRef.current = false;
+                }}
+                onPointerCancel={() => {
+                  pointerDownPosRef.current = null;
+                  isPointerDraggingRef.current = false;
+                }}
                 className="h-full overflow-y-auto no-scrollbar relative px-5 sm:px-8 [mask-image:linear-gradient(to_bottom,transparent_0%,black_10%,black_86%,transparent_100%)]"
               >
                 <div className="max-w-2xl mx-auto py-[26vh]">
                   {lastEndedIndex < 0 &&
                     syncedLines.length > 0 &&
-                    (syncedLines[0].startTime ?? syncedLines[0].timeMs / 1000) > 1.2 && (
+                    (toSeconds(syncedLines[0].startTime, syncedLines[0].timeMs, track.duration) ?? 0) > 1.2 && (
                       <div className="mb-8 px-3">
                         <div className="w-20 h-[2px] rounded-full bg-white/15 overflow-hidden">
                           <div
@@ -1172,7 +1234,7 @@ export function LyricsView({
                                   (effectiveTimeSec /
                                     Math.max(
                                       0.001,
-                                      syncedLines[0].startTime ?? syncedLines[0].timeMs / 1000,
+                                      toSeconds(syncedLines[0].startTime, syncedLines[0].timeMs, track.duration) ?? 0,
                                     )) *
                                     100,
                                 ),
@@ -1187,9 +1249,7 @@ export function LyricsView({
                     const isCurrent = activeIndices.has(idx);
                     const isFinishedInGap = !isCurrent && inInterlude && idx === lastEndedIndex;
                     const lineStartSec =
-                      typeof line.startTime === 'number' && Number.isFinite(line.startTime)
-                        ? line.startTime
-                        : line.timeMs / 1000;
+                      toSeconds(line.startTime, line.timeMs, track.duration) ?? 0;
                     const isPast = !isCurrent && (effectiveTimeSec >= lineStartSec || isFinishedInGap);
                     const refIdx = scrollTargetIndex >= 0 ? scrollTargetIndex : 0;
                     const distance = Math.abs(idx - refIdx);
@@ -1200,9 +1260,7 @@ export function LyricsView({
                         : lastEndedIndex >= 0 && idx === lastEndedIndex + 1);
                     const nextLine = syncedLines[idx + 1];
                     const nextLineStartSec = nextLine
-                      ? typeof nextLine.startTime === 'number' && Number.isFinite(nextLine.startTime)
-                        ? nextLine.startTime
-                        : nextLine.timeMs / 1000
+                      ? toSeconds(nextLine.startTime, nextLine.timeMs, track.duration)
                       : undefined;
                     const needsLiveClock = isCurrent || isFinishedInGap;
 
@@ -1291,7 +1349,7 @@ export function LyricsView({
               <div className="text-[11px] font-mono text-white/40 pb-3 border-b border-white/[0.10]">
                 {track.lyricsSource === 'embedded' ? 'Embedded Lyrics' : 'Lyrics'}
               </div>
-              <div className="pt-6 text-xl leading-[1.3] font-bold tracking-tight text-white/90 whitespace-pre-wrap">
+              <div className="pt-6 text-lg leading-relaxed text-white/90 whitespace-pre-wrap">
                 {track.lyricsRaw}
               </div>
             </div>

@@ -117,7 +117,7 @@ export function parseLrc(lrcText: string): LyricLine[] {
   return parsed;
 }
 
-export function parseTtmlTimestampToSeconds(
+export function parseTtmlTimestamp(
   raw: string | null | undefined,
   tickRate = 1,
   frameRate = 30,
@@ -127,32 +127,46 @@ export function parseTtmlTimestampToSeconds(
   const val = raw.trim().replace(/^\+/, '');
   if (!val) return null;
 
+  const normalizeSeconds = (sec: number): number | null => {
+    if (!Number.isFinite(sec)) return null;
+    const dur = options?.audioDurationSec;
+    if (sec > 36000 && (!dur || dur <= 36000)) {
+      return Math.max(0, sec / 1000);
+    }
+    return Math.max(0, sec);
+  };
+
   // Offset-time formats: 12.5s, 12500ms, 1.5m, 0.5h, 1200t, 45f
   const offsetMatch = val.match(/^(\d+(?:[.,]\d+)?)(ms|s|m|h|t|f)$/i);
   if (offsetMatch) {
     const num = parseFloat(offsetMatch[1].replace(',', '.'));
     const unit = offsetMatch[2].toLowerCase();
     if (!Number.isFinite(num)) return null;
-    if (unit === 'ms') return num / 1000;
-    if (unit === 's') return num;
-    if (unit === 'm') return num * 60;
-    if (unit === 'h') return num * 3600;
-    if (unit === 't') return num / (tickRate || 1);
-    if (unit === 'f') return num / (frameRate || 30);
+    if (unit === 'ms') return Math.max(0, num / 1000);
+    if (unit === 's') return normalizeSeconds(num);
+    if (unit === 'm') return normalizeSeconds(num * 60);
+    if (unit === 'h') return normalizeSeconds(num * 3600);
+    if (unit === 't') return normalizeSeconds(num / (tickRate || 1));
+    if (unit === 'f') return normalizeSeconds(num / (frameRate || 30));
   }
 
-  // Raw numeric timestamps without unit suffix (seconds, or ms when > 1000)
+  // Raw numeric timestamps without unit suffix (SS.ms in seconds, or ms when integer > 1000 / > 36000)
   if (/^\d+(?:[.,]\d+)?$/.test(val)) {
+    const hasDecimal = val.includes('.') || val.includes(',');
     const num = parseFloat(val.replace(',', '.'));
     if (!Number.isFinite(num)) return null;
     if (options?.treatRawNumericAsMs) {
-      return num / 1000;
+      return Math.max(0, num / 1000);
     }
     const dur = options?.audioDurationSec;
-    if (num > 1000 && (!dur || dur <= 0 || dur < 1000 || num > dur * 1.25)) {
-      return num / 1000;
+    if (
+      !hasDecimal &&
+      num > 1000 &&
+      (!dur || dur <= 0 || dur < 1000 || num > dur * 1.25)
+    ) {
+      return Math.max(0, num / 1000);
     }
-    return num;
+    return normalizeSeconds(num);
   }
 
   // Clock-time formats: HH:MM:SS(.mmm | :ff) or MM:SS(.mmm)
@@ -163,14 +177,14 @@ export function parseTtmlTimestampToSeconds(
     const secStr = parts[2].replace(',', '.').replace(/s$/i, '');
     const secs = parseFloat(secStr);
     if (Number.isFinite(hrs) && Number.isFinite(mins) && Number.isFinite(secs)) {
-      return hrs * 3600 + mins * 60 + secs;
+      return normalizeSeconds(hrs * 3600 + mins * 60 + secs);
     }
   } else if (parts.length === 2) {
     const mins = parseInt(parts[0], 10);
     const secStr = parts[1].replace(',', '.').replace(/s$/i, '');
     const secs = parseFloat(secStr);
     if (Number.isFinite(mins) && Number.isFinite(secs)) {
-      return mins * 60 + secs;
+      return normalizeSeconds(mins * 60 + secs);
     }
   } else if (parts.length === 4) {
     const hrs = parseInt(parts[0], 10);
@@ -183,12 +197,14 @@ export function parseTtmlTimestampToSeconds(
       Number.isFinite(secs) &&
       Number.isFinite(frames)
     ) {
-      return hrs * 3600 + mins * 60 + secs + frames / (frameRate || 30);
+      return normalizeSeconds(hrs * 3600 + mins * 60 + secs + frames / (frameRate || 30));
     }
   }
 
   return null;
 }
+
+export const parseTtmlTimestampToSeconds = parseTtmlTimestamp;
 
 function isNonLyricRoleElement(el: Element): boolean {
   const role = (
@@ -287,16 +303,16 @@ function extractTtmlWords(
     }
 
     const elBeginSec =
-      parseTtmlTimestampToSeconds(el.getAttribute('begin'), tickRate, frameRate, tsOptions) ??
+      parseTtmlTimestamp(getTtmlAttribute(el, 'begin'), tickRate, frameRate, tsOptions) ??
       curBeginSec;
-    const elDurSec = parseTtmlTimestampToSeconds(
-      el.getAttribute('dur'),
+    const elDurSec = parseTtmlTimestamp(
+      getTtmlAttribute(el, 'dur'),
       tickRate,
       frameRate,
       tsOptions,
     );
     const elEndSec =
-      parseTtmlTimestampToSeconds(el.getAttribute('end'), tickRate, frameRate, tsOptions) ??
+      parseTtmlTimestamp(getTtmlAttribute(el, 'end'), tickRate, frameRate, tsOptions) ??
       (elBeginSec !== null && elDurSec !== null ? elBeginSec + elDurSec : curEndSec);
 
     for (let i = 0; i < el.childNodes.length; i++) {
@@ -321,6 +337,16 @@ function extractTtmlWords(
   if (tokens.length > 0) {
     tokens[0].text = tokens[0].text.replace(/^\s+/, '');
     tokens[tokens.length - 1].text = tokens[tokens.length - 1].text.replace(/\s+$/, '');
+    const lastToken = tokens[tokens.length - 1];
+    if (
+      lastToken.endTime === undefined &&
+      inheritedEndSec !== null &&
+      Number.isFinite(inheritedEndSec) &&
+      inheritedEndSec > lastToken.startTime
+    ) {
+      lastToken.endTime = inheritedEndSec;
+      lastToken.endMs = Math.round(inheritedEndSec * 1000);
+    }
   }
 
   return tokens.filter((t) => t.text.length > 0);
@@ -328,11 +354,57 @@ function extractTtmlWords(
 
 export function isTtmlText(text: string): boolean {
   const trimmed = text.replace(/^\uFEFF/, '').trim();
+  if (!trimmed || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return false;
+  }
   return (
-    /<(?:[\w-]+:)?tt[\s>:]/i.test(trimmed) ||
-    /<(?:[\w-]+:)?p\b[^>]*\bbegin\s*=/i.test(trimmed) ||
-    /<(?:[\w-]+:)?span\b[^>]*\bbegin\s*=/i.test(trimmed)
+    /<(?:[\w-]+:)?tt\b[^>]*>/i.test(trimmed) ||
+    /<(?:[\w-]+:)?p\b[^>]*\b(?:[\w-]+:)?begin\s*=/i.test(trimmed) ||
+    /<(?:[\w-]+:)?span\b[^>]*\b(?:[\w-]+:)?begin\s*=/i.test(trimmed)
   );
+}
+
+function getTtmlAttribute(el: Element, localName: string): string | null {
+  const direct = el.getAttribute(localName);
+  if (direct !== null) return direct;
+  const suffix = `:${localName.toLowerCase()}`;
+  for (let i = 0; i < el.attributes.length; i++) {
+    const attr = el.attributes[i];
+    if (
+      attr.localName?.toLowerCase() === localName.toLowerCase() ||
+      attr.name.toLowerCase().endsWith(suffix)
+    ) {
+      return attr.value;
+    }
+  }
+  return null;
+}
+
+function getElementsByLocalTag(root: Document | Element, localName: string): Element[] {
+  const lower = localName.toLowerCase();
+  const seen = new Set<Element>();
+  const result: Element[] = [];
+
+  if (typeof root.getElementsByTagNameNS === 'function') {
+    const nsMatches = Array.from(root.getElementsByTagNameNS('*', localName));
+    for (const el of nsMatches) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        result.push(el);
+      }
+    }
+  }
+
+  const allMatches = Array.from(root.getElementsByTagName('*'));
+  for (const el of allMatches) {
+    const tag = (el.localName || el.tagName).toLowerCase();
+    if ((tag === lower || tag.endsWith(`:${lower}`)) && !seen.has(el)) {
+      seen.add(el);
+      result.push(el);
+    }
+  }
+
+  return result;
 }
 
 function parseTtmlDocument(ttmlText: string): Document {
@@ -342,37 +414,148 @@ function parseTtmlDocument(ttmlText: string): Document {
     .trim()
     .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/gi, '&amp;');
 
-  let doc = parser.parseFromString(sanitized, 'application/xml');
+  let doc = parser.parseFromString(sanitized, 'text/xml');
   if (doc.getElementsByTagName('parsererror').length === 0) {
     return doc;
   }
 
-  // Inject common TTML / Apple Music / AMLL namespace bindings if undeclared prefixes caused XML error
+  // Inject known TTML / Apple Music / AMLL namespace bindings + any undeclared XML prefixes
+  const knownNs: Record<string, string> = {
+    tt: 'http://www.w3.org/ns/ttml',
+    ttp: 'http://www.w3.org/ns/ttml#parameter',
+    tts: 'http://www.w3.org/ns/ttml#styling',
+    ttm: 'http://www.w3.org/ns/ttml#metadata',
+    itunes: 'http://music.apple.com/lyric-ttml-internal',
+    amll: 'http://www.example.com/ns/amll',
+  };
+
+  const discoveredPrefixes = new Set<string>(Object.keys(knownNs));
+  const prefixMatches = sanitized.matchAll(/<\/?([\w-]+):[\w-]+|\s([\w-]+):[\w-]+\s*=/g);
+  for (const m of prefixMatches) {
+    const prefix = (m[1] || m[2] || '').trim();
+    if (prefix && prefix.toLowerCase() !== 'xml' && prefix.toLowerCase() !== 'xmlns') {
+      discoveredPrefixes.add(prefix);
+    }
+  }
+
   const withNs = sanitized.replace(/<((?:[\w-]+:)?tt)\b([^>]*)>/i, (full, tagName, attrs) => {
     const extra: string[] = [];
-    const pairs: Array<[string, string]> = [
-      ['xmlns:tt', 'http://www.w3.org/ns/ttml'],
-      ['xmlns:ttp', 'http://www.w3.org/ns/ttml#parameter'],
-      ['xmlns:tts', 'http://www.w3.org/ns/ttml#styling'],
-      ['xmlns:ttm', 'http://www.w3.org/ns/ttml#metadata'],
-      ['xmlns:itunes', 'http://music.apple.com/lyric_ttml_internal'],
-      ['xmlns:amll', 'http://www.example.com/ns/amll'],
-    ];
-    for (const [attr, uri] of pairs) {
+    for (const prefix of discoveredPrefixes) {
+      const attr = `xmlns:${prefix}`;
       if (!new RegExp(`\\b${attr}\\s*=`, 'i').test(attrs)) {
-        extra.push(`${attr}="${uri}"`);
+        extra.push(`${attr}="${knownNs[prefix.toLowerCase()] ?? `urn:ttml:${prefix}`}"`);
       }
     }
     if (extra.length === 0) return full;
     return `<${tagName}${attrs} ${extra.join(' ')}>`;
   });
 
-  doc = parser.parseFromString(withNs, 'application/xml');
+  doc = parser.parseFromString(withNs, 'text/xml');
   if (doc.getElementsByTagName('parsererror').length === 0) {
     return doc;
   }
 
   return parser.parseFromString(sanitized, 'text/html');
+}
+
+function decodeBasicXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&amp;/g, '&');
+}
+
+function parseAttrValue(attrs: string, name: string): string | null {
+  const re = new RegExp(`(?:^|\\s)(?:[\\w-]+:)?${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = attrs.match(re);
+  return m ? (m[1] ?? m[2] ?? null) : null;
+}
+
+function parseTtmlRegexFallback(
+  ttmlText: string,
+  tickRate: number,
+  frameRate: number,
+  tsOptions: { treatRawNumericAsMs?: boolean; audioDurationSec?: number },
+): { syncedLyrics: LyricLine[]; plainLines: string[] } {
+  const syncedLyrics: LyricLine[] = [];
+  const plainLines: string[] = [];
+  const pRegex = /<((?:[\w-]+:)?p)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = pRegex.exec(ttmlText)) !== null) {
+    const attrs = match[2] || '';
+    const inner = match[3] || '';
+    const words: LyricWordSpan[] = [];
+
+    const spanRegex = /<((?:[\w-]+:)?span)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+    let spanMatch: RegExpExecArray | null;
+    while ((spanMatch = spanRegex.exec(inner)) !== null) {
+      const spAttrs = spanMatch[2] || '';
+      const spRole = (parseAttrValue(spAttrs, 'role') || '').toLowerCase();
+      if (
+        spRole === 'x-translation' ||
+        spRole === 'x-roman' ||
+        spRole === 'translation' ||
+        spRole === 'romanization'
+      ) {
+        continue;
+      }
+      const spText = decodeBasicXmlEntities(spanMatch[3].replace(/<[^>]+>/g, ''))
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s{2,}/g, ' ');
+      const spBegin = parseTtmlTimestamp(parseAttrValue(spAttrs, 'begin'), tickRate, frameRate, tsOptions);
+      const spDur = parseTtmlTimestamp(parseAttrValue(spAttrs, 'dur'), tickRate, frameRate, tsOptions);
+      const spEnd =
+        parseTtmlTimestamp(parseAttrValue(spAttrs, 'end'), tickRate, frameRate, tsOptions) ??
+        (spBegin !== null && spDur !== null ? spBegin + spDur : null);
+      if (spBegin !== null && spText.trim()) {
+        words.push({
+          startTime: spBegin,
+          endTime: spEnd ?? undefined,
+          timeMs: Math.round(spBegin * 1000),
+          endMs: spEnd !== null ? Math.round(spEnd * 1000) : undefined,
+          text: words.length > 0 && !spText.startsWith(' ') && !words[words.length - 1].text.endsWith(' ')
+            ? ` ${spText}`
+            : spText,
+        });
+      }
+    }
+
+    const strippedInner = inner
+      .replace(/<(?:[\w-]+:)?span\b[^>]*\b(?:[\w-]+:)?role\s*=\s*(?:"(?:x-translation|x-roman|translation|romanization)"|'(?:x-translation|x-roman|translation|romanization)')[^>]*>[\s\S]*?<\/(?:[\w-]+:)?span>/gi, '')
+      .replace(/<(?:[\w-]+:)?br\b[^>]*\/?>/gi, ' ')
+      .replace(/<[^>]+>/g, '');
+    const text = decodeBasicXmlEntities(strippedInner).replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+
+    plainLines.push(text);
+    const pBegin = parseTtmlTimestamp(parseAttrValue(attrs, 'begin'), tickRate, frameRate, tsOptions);
+    const pDur = parseTtmlTimestamp(parseAttrValue(attrs, 'dur'), tickRate, frameRate, tsOptions);
+    const pEnd =
+      parseTtmlTimestamp(parseAttrValue(attrs, 'end'), tickRate, frameRate, tsOptions) ??
+      (pBegin !== null && pDur !== null ? pBegin + pDur : null);
+    const lineStart = pBegin ?? (words.length > 0 ? words[0].startTime : null);
+    const lineEnd = pEnd ?? (words.length > 0 ? words[words.length - 1].endTime : undefined);
+    const roleAttr = (parseAttrValue(attrs, 'role') || '').toLowerCase();
+
+    if (lineStart !== null && Number.isFinite(lineStart)) {
+      syncedLyrics.push({
+        startTime: lineStart,
+        endTime: lineEnd ?? undefined,
+        timeMs: Math.round(lineStart * 1000),
+        endMs: lineEnd !== undefined ? Math.round(lineEnd * 1000) : undefined,
+        text,
+        words: words.length > 0 ? words : undefined,
+        isBackground: roleAttr === 'x-bg' || roleAttr === 'bg',
+      });
+    }
+  }
+
+  return { syncedLyrics, plainLines };
 }
 
 export function parseTtml(
@@ -383,22 +566,26 @@ export function parseTtml(
   plainText: string;
 } {
   if (typeof DOMParser === 'undefined') {
-    return { syncedLyrics: [], plainText: '' };
+    const fallback = parseTtmlRegexFallback(ttmlText, 1, 30, { audioDurationSec });
+    return {
+      syncedLyrics: fallback.syncedLyrics,
+      plainText: fallback.plainLines.join('\n'),
+    };
   }
 
   let doc: Document;
   try {
     doc = parseTtmlDocument(ttmlText);
   } catch {
-    return { syncedLyrics: [], plainText: '' };
+    const fallback = parseTtmlRegexFallback(ttmlText, 1, 30, { audioDurationSec });
+    return {
+      syncedLyrics: fallback.syncedLyrics,
+      plainText: fallback.plainLines.join('\n'),
+    };
   }
 
-  const allElements = Array.from(doc.getElementsByTagName('*'));
-  const ttEl =
-    allElements.find((el) => {
-      const tag = (el.localName || el.tagName).toLowerCase();
-      return tag === 'tt' || tag.endsWith(':tt');
-    }) ?? doc.documentElement;
+  const ttElements = getElementsByLocalTag(doc, 'tt');
+  const ttEl = ttElements[0] ?? doc.documentElement;
 
   const tickRateAttr =
     ttEl?.getAttribute('ttp:tickRate') ||
@@ -412,32 +599,36 @@ export function parseTtml(
     ttEl?.getAttribute('frameRate');
   const frameRate = frameRateAttr ? parseFloat(frameRateAttr) || 30 : 30;
 
+  const paragraphs = getElementsByLocalTag(doc, 'p');
+  const allSpans = getElementsByLocalTag(doc, 'span');
+
   // Detect whether unitless raw numeric timestamps inside this document represent milliseconds
   let maxRawNumeric = 0;
-  for (const el of allElements) {
-    const tag = (el.localName || el.tagName).toLowerCase();
-    if (tag !== 'p' && !tag.endsWith(':p') && tag !== 'span' && !tag.endsWith(':span')) {
-      continue;
-    }
+  let maxRawInteger = 0;
+  let sawRawDecimal = false;
+  for (const el of [...paragraphs, ...allSpans]) {
     for (const attrName of ['begin', 'end', 'dur']) {
-      const rawAttr = el.getAttribute(attrName)?.trim();
+      const rawAttr = getTtmlAttribute(el, attrName)?.trim();
       if (rawAttr && /^\d+(?:[.,]\d+)?$/.test(rawAttr)) {
+        const hasDecimal = rawAttr.includes('.') || rawAttr.includes(',');
+        if (hasDecimal) sawRawDecimal = true;
         const val = parseFloat(rawAttr.replace(',', '.'));
-        if (Number.isFinite(val) && val > maxRawNumeric) {
-          maxRawNumeric = val;
+        if (Number.isFinite(val)) {
+          if (val > maxRawNumeric) maxRawNumeric = val;
+          if (!hasDecimal && val > maxRawInteger) maxRawInteger = val;
         }
       }
     }
   }
   const treatRawNumericAsMs =
-    maxRawNumeric > 1000 &&
-    (!audioDurationSec || audioDurationSec <= 0 || audioDurationSec < 1000 || maxRawNumeric > audioDurationSec * 1.25);
+    (maxRawNumeric > 36000 && (!audioDurationSec || audioDurationSec <= 36000)) ||
+    (!sawRawDecimal &&
+      maxRawInteger > 1000 &&
+      (!audioDurationSec ||
+        audioDurationSec <= 0 ||
+        audioDurationSec < 1000 ||
+        maxRawInteger > audioDurationSec * 1.25));
   const tsOptions = { treatRawNumericAsMs, audioDurationSec };
-
-  const paragraphs = allElements.filter((el) => {
-    const tag = (el.localName || el.tagName).toLowerCase();
-    return tag === 'p' || tag.endsWith(':p');
-  });
 
   const syncedLyrics: LyricLine[] = [];
   const plainLines: string[] = [];
@@ -450,20 +641,20 @@ export function parseTtml(
 
     plainLines.push(text);
 
-    let pBeginSec = parseTtmlTimestampToSeconds(
-      p.getAttribute('begin'),
+    let pBeginSec = parseTtmlTimestamp(
+      getTtmlAttribute(p, 'begin'),
       tickRate,
       frameRate,
       tsOptions,
     );
-    const pDurSec = parseTtmlTimestampToSeconds(
-      p.getAttribute('dur'),
+    const pDurSec = parseTtmlTimestamp(
+      getTtmlAttribute(p, 'dur'),
       tickRate,
       frameRate,
       tsOptions,
     );
 
-    // Find nearest <div> ancestor to detect stanza breaks & sequential timing
+    // Find nearest <div> / <tt:div> ancestor to detect stanza breaks & sequential timing
     let divAncestor: Element | null = p.parentElement;
     while (divAncestor) {
       const tag = (divAncestor.localName || divAncestor.tagName).toLowerCase();
@@ -478,7 +669,7 @@ export function parseTtml(
     }
 
     const pEndSec =
-      parseTtmlTimestampToSeconds(p.getAttribute('end'), tickRate, frameRate, tsOptions) ??
+      parseTtmlTimestamp(getTtmlAttribute(p, 'end'), tickRate, frameRate, tsOptions) ??
       (pBeginSec !== null && pDurSec !== null ? pBeginSec + pDurSec : null);
 
     if (pEndSec !== null) {
@@ -496,11 +687,8 @@ export function parseTtml(
     ).toLowerCase();
     const isBackground = roleAttr === 'x-bg' || roleAttr === 'bg';
 
-    const spanNodes = Array.from(p.getElementsByTagName('*')).filter((el) => {
-      const tag = (el.localName || el.tagName).toLowerCase();
-      return tag === 'span' || tag.endsWith(':span');
-    });
-    const hasTimedSpan = spanNodes.some((sp) => sp.getAttribute('begin') !== null);
+    const spanNodes = getElementsByLocalTag(p, 'span');
+    const hasTimedSpan = spanNodes.some((sp) => getTtmlAttribute(sp, 'begin') !== null);
     const words = hasTimedSpan
       ? extractTtmlWords(p, tickRate, frameRate, pBeginSec, pEndSec, tsOptions)
       : [];
@@ -527,27 +715,23 @@ export function parseTtml(
     }
   }
 
-  // Fallback if TTML uses <span begin="..."> outside <p>
+  // Fallback if TTML uses <span begin="..."> or <tt:span begin="..."> outside <p>
   if (syncedLyrics.length === 0 && paragraphs.length === 0) {
-    const spans = allElements.filter((el) => {
-      const tag = (el.localName || el.tagName).toLowerCase();
-      return tag === 'span' || tag.endsWith(':span');
-    });
-    for (const sp of spans) {
-      const sBeginSec = parseTtmlTimestampToSeconds(
-        sp.getAttribute('begin'),
+    for (const sp of allSpans) {
+      const sBeginSec = parseTtmlTimestamp(
+        getTtmlAttribute(sp, 'begin'),
         tickRate,
         frameRate,
         tsOptions,
       );
-      const sDurSec = parseTtmlTimestampToSeconds(
-        sp.getAttribute('dur'),
+      const sDurSec = parseTtmlTimestamp(
+        getTtmlAttribute(sp, 'dur'),
         tickRate,
         frameRate,
         tsOptions,
       );
       const sEndSec =
-        parseTtmlTimestampToSeconds(sp.getAttribute('end'), tickRate, frameRate, tsOptions) ??
+        parseTtmlTimestamp(getTtmlAttribute(sp, 'end'), tickRate, frameRate, tsOptions) ??
         (sBeginSec !== null && sDurSec !== null ? sBeginSec + sDurSec : null);
       const text = extractElementText(sp);
       if (text) plainLines.push(text);
@@ -563,7 +747,29 @@ export function parseTtml(
     }
   }
 
+  // Regex fallback if DOM parsing returned 0 timed lines despite timed TTML tags
+  if (syncedLyrics.length === 0) {
+    const regexRes = parseTtmlRegexFallback(ttmlText, tickRate, frameRate, tsOptions);
+    if (regexRes.syncedLyrics.length > 0) {
+      syncedLyrics.push(...regexRes.syncedLyrics);
+      if (plainLines.length === 0) {
+        plainLines.push(...regexRes.plainLines);
+      }
+    }
+  }
+
   syncedLyrics.sort((a, b) => a.startTime - b.startTime);
+
+  for (let i = 0; i < syncedLyrics.length; i++) {
+    const line = syncedLyrics[i];
+    if (line.endTime === undefined || !Number.isFinite(line.endTime) || line.endTime <= line.startTime) {
+      const next = syncedLyrics[i + 1];
+      if (next && next.startTime > line.startTime) {
+        line.endTime = next.startTime;
+        line.endMs = next.timeMs;
+      }
+    }
+  }
 
   return {
     syncedLyrics,
