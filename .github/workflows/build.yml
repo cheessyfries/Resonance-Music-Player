@@ -35,6 +35,8 @@ jobs:
           }
           EOF
           npx cap add ios
+          mkdir -p resources && cp icon.png resources/icon.png
+          npx @capacitor/assets generate --ios --iconBackgroundColor '#000000'
           npx cap sync ios
 
       - name: Build unsigned app
