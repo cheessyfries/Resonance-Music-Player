@@ -556,6 +556,22 @@ async function startServer() {
     }
   });
 
+  // 1B-pre. Explicit Apple Music track discovery proxy (used in browser preview when CapacitorHttp is absent)
+  app.get('/api/lyrics/apple-explicit', async (req, res) => {
+    const term = String(req.query.term ?? '').trim();
+    if (!term) {
+      res.status(400).json({ ok: false, error: 'Missing term parameter.' });
+      return;
+    }
+    try {
+      const results = await discoverExplicitAppleMusicTracks(term);
+      res.json({ ok: true, results });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(502).json({ ok: false, error: message, results: [] });
+    }
+  });
+
   // 1B. Paxsenix Apple Music TTML lookup (resolves exact duration-matched Apple Music ID via iTunes Search)
   app.get('/api/lyrics/paxsenix', async (req, res) => {
     const title = String(req.query.title ?? req.query.s ?? '').trim();

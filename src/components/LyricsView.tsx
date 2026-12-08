@@ -952,21 +952,26 @@ export function LyricsView({
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/70">
                               {candidate.source === 'betterlyrics'
                                 ? 'BetterLyrics'
-                                : candidate.source === 'unison'
-                                  ? 'Unison'
-                                  : candidate.source === 'paxsenix'
-                                    ? 'Paxsenix'
-                                    : 'LRCLIB'}
+                                : candidate.source === 'paxsenix'
+                                  ? 'Paxsenix'
+                                  : 'LRCLIB'}
                             </span>
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/60">
-                              {candidate.hasWordSync
-                                ? 'TTML / Word'
-                                : candidate.isSynced
-                                  ? candidate.source === 'lrclib'
-                                    ? 'Line / LRC'
-                                    : 'TTML / Line'
-                                  : 'Text'}
+                              {candidate.source === 'lrclib'
+                                ? candidate.isSynced
+                                  ? 'Line / LRC'
+                                  : 'Text'
+                                : candidate.hasWordSync
+                                  ? 'TTML / Word'
+                                  : candidate.isSynced
+                                    ? 'TTML / Line'
+                                    : 'Text'}
                             </span>
+                            {(candidate.isExplicit || candidate.trackExplicitness === 'explicit') && (
+                              <span className="rounded-md border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-mono text-white">
+                                Explicit
+                              </span>
+                            )}
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/50">
                               {candidate.matchType === 'title+artist+duration'
                                 ? 'Exact'
@@ -1112,21 +1117,26 @@ export function LyricsView({
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/70">
                                   {candidate.source === 'betterlyrics'
                                     ? 'BetterLyrics'
-                                    : candidate.source === 'unison'
-                                      ? 'Unison'
-                                      : candidate.source === 'paxsenix'
-                                        ? 'Paxsenix'
-                                        : 'LRCLIB'}
+                                    : candidate.source === 'paxsenix'
+                                      ? 'Paxsenix'
+                                      : 'LRCLIB'}
                                 </span>
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/60">
-                                  {candidate.hasWordSync
-                                    ? 'TTML / Word'
-                                    : candidate.isSynced
-                                      ? candidate.source === 'lrclib'
-                                        ? 'Line / LRC'
-                                        : 'TTML / Line'
-                                      : 'Text'}
+                                  {candidate.source === 'lrclib'
+                                    ? candidate.isSynced
+                                      ? 'Line / LRC'
+                                      : 'Text'
+                                    : candidate.hasWordSync
+                                      ? 'TTML / Word'
+                                      : candidate.isSynced
+                                        ? 'TTML / Line'
+                                        : 'Text'}
                                 </span>
+                                {(candidate.isExplicit || candidate.trackExplicitness === 'explicit') && (
+                                  <span className="rounded-md border border-white/30 bg-white/15 px-2 py-0.5 text-[10px] font-mono text-white">
+                                    Explicit
+                                  </span>
+                                )}
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/50">
                                   {candidate.matchType === 'title+artist+duration'
                                     ? 'Exact'

@@ -6,13 +6,11 @@ export const LRCLIB_GET_URL = 'https://lrclib.net/api/get';
 export const LRCLIB_SEARCH_URL = 'https://lrclib.net/api/search';
 export const BETTERLYRICS_GET_URL = 'https://api.betterlyrics.org/getLyrics';
 export const PAXSENIX_GET_URL = 'https://lyrics.paxsenix.org/apple-music/lyrics';
-export const UNISON_SEARCH_URL = 'https://unison.betterlyrics.org/lyrics/search';
-export const UNISON_GET_URL = 'https://unison.betterlyrics.org/lyrics';
 
 const FETCH_TIMEOUT_MS = 8500;
-const CACHE_PREFIX = 'lyrics_all_v1:';
+const CACHE_PREFIX = 'lyrics_final_v3:';
 
-export type OnlineLyricSource = 'betterlyrics' | 'unison' | 'paxsenix' | 'lrclib';
+export type OnlineLyricSource = 'betterlyrics' | 'paxsenix' | 'lrclib';
 
 export interface OnlineTtmlCandidate {
   id: string;
@@ -25,6 +23,7 @@ export interface OnlineTtmlCandidate {
   duration?: number;
   durationDiffSec?: number;
   matchType: 'title+artist+duration' | 'title+artist' | 'title-only' | 'query';
+  isExplicit?: boolean;
   trackExplicitness?: 'explicit' | 'cleaned' | 'notExplicit' | string;
   hasWordSync?: boolean;
   isSynced?: boolean;
@@ -316,6 +315,17 @@ export function scoreArtistMatch(candidateArtist: string, targetArtist: string):
  */
 export function isMatchingArtist(targetArtist: string, candidateArtist: string): boolean {
   return scoreArtistMatch(candidateArtist, targetArtist) >= 80;
+}
+
+/**
+ * Counts occurrences of censored asterisks (`*`, `***`, `f*ck`, etc.) and censored blanks in lyric text.
+ */
+export function countMaskedProfanity(text: string): number {
+  if (!text) return 0;
+  const plainText = text.replace(/<[^>]+>/g, ' ');
+  const asteriskMatches = plainText.match(/\*+/g);
+  const blankMatches = plainText.match(/_{3,}|\[(?:censored|redacted|bleep)\]/gi);
+  return (asteriskMatches ? asteriskMatches.length : 0) + (blankMatches ? blankMatches.length : 0);
 }
 
 function buildTrackCacheKey(title: string, artist: string, durationSec?: number): string {
@@ -627,6 +637,9 @@ function extractTtmlXml(rawText: string, data: unknown): string | null {
   if (Array.isArray(json.data)) {
     return buildTtmlFromPaxsenixContent(json.data as PaxsenixLineItem[]);
   }
+  if (Array.isArray(json.results)) {
+    return buildTtmlFromPaxsenixContent(json.results as PaxsenixLineItem[]);
+  }
 
   return null;
 }
@@ -654,25 +667,94 @@ interface LrclibItem {
   lyricsfile?: string;
 }
 
-interface UnisonSearchResultItem {
-  id: number;
-  song: string;
-  artist: string;
-  album?: string;
-  duration?: number;
-  format?: string;
-  syncType?: 'richsync' | 'linesync' | 'plain' | string;
-  score?: number;
+function isInstrumentalOrKaraokeTitle(songTitle: string): boolean {
+  return /\b(?:instrumental|karaoke)\b/i.test(songTitle);
 }
 
 /**
- * Step 1: Query Apple Music metadata via iTunes Search API.
+ * Discovers true Explicit Apple Music track IDs from music.apple.com (same method as server.ts)
+ * because unauthenticated itunes.apple.com/search frequently returns only Clean track IDs (e.g. 1440864098).
+ */
+async function discoverExplicitAppleMusicTracks(searchTerm: string): Promise<ItunesTrack[]> {
+  try {
+    // On desktop web browsers without CapacitorHttp, music.apple.com lacks CORS headers so use local proxy
+    if (isWebHttpHost() && !getCapacitorHttp()) {
+      const proxyRes = await fetchJsonResponse<{ results?: ItunesTrack[] }>(
+        `/api/lyrics/apple-explicit?term=${encodeURIComponent(searchTerm)}`,
+      );
+      if (proxyRes.ok && Array.isArray(proxyRes.data?.results)) {
+        return proxyRes.data.results;
+      }
+      return [];
+    }
+
+    const res = await fetchJsonResponse(
+      `https://music.apple.com/us/search?term=${encodeURIComponent(searchTerm)}`,
+      {
+        timeoutMs: 6000,
+        headers: {
+          Accept: 'text/html,application/xhtml+xml',
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+        },
+      },
+    );
+    if (!res.ok || !res.rawText) return [];
+
+    const match = res.rawText.match(/id="serialized-server-data"[^>]*>([\s\S]*?)<\/script>/);
+    if (!match?.[1]) return [];
+    const data = JSON.parse(match[1]) as unknown;
+
+    const explicitIds: string[] = [];
+    const seen = new Set<string>();
+    const walk = (node: unknown): void => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      const desc = obj.contentDescriptor as Record<string, unknown> | undefined;
+      const ids = desc?.identifiers as Record<string, unknown> | undefined;
+      const adamId = typeof ids?.storeAdamID === 'string' ? ids.storeAdamID : '';
+      const kind = typeof desc?.kind === 'string' ? desc.kind : '';
+      if (
+        adamId &&
+        /^\d+$/.test(adamId) &&
+        (!kind || kind === 'song') &&
+        obj.showExplicitBadge === true &&
+        !seen.has(adamId)
+      ) {
+        seen.add(adamId);
+        explicitIds.push(adamId);
+      }
+      for (const val of Object.values(obj)) {
+        walk(val);
+      }
+    };
+    walk(data);
+
+    if (explicitIds.length === 0) return [];
+    const lookupRes = await fetchJsonResponse<{ results?: ItunesTrack[] }>(
+      `https://itunes.apple.com/lookup?id=${explicitIds.slice(0, 8).join(',')}`,
+      { timeoutMs: 5500 },
+    );
+    if (!lookupRes.ok || !Array.isArray(lookupRes.data?.results)) return [];
+    return lookupRes.data.results;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Step 1: Resolve Apple Music metadata (iTunes Search API + Apple Music Explicit discovery).
  * Strict artist and title check: Never allow tracks from a different artist or with a non-matching title.
  */
 async function resolveAppleMusicTracks(
   cleanTitle: string,
   cleanArtist: string,
   customQuery?: string,
+  allowInstrumental = false,
+  targetDurationSec = 0,
 ): Promise<ItunesTrack[]> {
   const searchTerm = customQuery?.trim()
     ? customQuery.trim()
@@ -680,34 +762,78 @@ async function resolveAppleMusicTracks(
 
   if (!searchTerm) return [];
 
-  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&country=us&limit=10`;
-  const res = await fetchJsonResponse<{ results?: ItunesTrack[] }>(url);
-  if (!res.ok || !Array.isArray(res.data?.results)) {
-    return [];
+  const itunesUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&entity=song&country=us&limit=15`;
+
+  const [itunesRes, explicitDiscovered] = await Promise.all([
+    fetchJsonResponse<{ results?: ItunesTrack[] }>(itunesUrl).catch(() => null),
+    discoverExplicitAppleMusicTracks(searchTerm).catch(() => [] as ItunesTrack[]),
+  ]);
+
+  const itunesItems =
+    itunesRes && itunesRes.ok && Array.isArray(itunesRes.data?.results)
+      ? itunesRes.data.results
+      : [];
+
+  const seenIds = new Set<number>();
+  const combinedResults: ItunesTrack[] = [];
+  for (const item of [...explicitDiscovered, ...itunesItems]) {
+    if (!item || !item.trackId || !item.trackName || seenIds.has(item.trackId)) continue;
+    seenIds.add(item.trackId);
+    combinedResults.push(item);
   }
 
-  const rawResults = res.data.results.filter((t) => t.trackId && t.trackName);
-
   // STRICT ARTIST & TITLE CHECK: Never bypass, even on manual query
-  const filtered = rawResults.filter((item) => {
+  const filtered = combinedResults.filter((item) => {
     if (!item.trackName || !item.artistName) return false;
+    if (!allowInstrumental && isInstrumentalOrKaraokeTitle(item.trackName)) return false;
     if (scoreArtistMatch(item.artistName, cleanArtist) < 80) return false;
     if (scoreTitleMatch(item.trackName, cleanTitle) < 80) return false;
     return true;
   });
 
-  // Sort explicit first
+  const cleanTitleLower = cleanTitle.toLowerCase();
+  const isAlternateMix = (t: ItunesTrack): boolean => {
+    const s = `${t.trackName} ${t.collectionName || ''}`.toLowerCase();
+    for (const tag of ['mixed', 'dj mix', 'live', 'remix', 'slowed', 'reverb', 'sped up']) {
+      if (s.includes(tag) && !cleanTitleLower.includes(tag)) return true;
+    }
+    return false;
+  };
+
+  // Sort strictly:
+  // 1. trackExplicitness === 'explicit' ahead of 'notExplicit' ahead of 'cleaned'
+  // 2. Original studio version ahead of (Mixed) / [Live] / (Remix)
+  // 3. Exact clean title score and closest duration
   filtered.sort((a, b) => {
-    const aExp = a.trackExplicitness === 'explicit' || a.explicit === true ? 1 : 0;
-    const bExp = b.trackExplicitness === 'explicit' || b.explicit === true ? 1 : 0;
-    return bExp - aExp;
+    const getExplicitTier = (t: ItunesTrack): number => {
+      if (t.trackExplicitness === 'explicit' || t.explicit === true) return 2;
+      if (t.trackExplicitness === 'cleaned') return 0;
+      return 1;
+    };
+    const tierDiff = getExplicitTier(b) - getExplicitTier(a);
+    if (tierDiff !== 0) return tierDiff;
+
+    const altDiff = (isAlternateMix(a) ? 1 : 0) - (isAlternateMix(b) ? 1 : 0);
+    if (altDiff !== 0) return altDiff;
+
+    const scoreDiff =
+      scoreTitleMatch(b.trackName, cleanTitle) - scoreTitleMatch(a.trackName, cleanTitle);
+    if (scoreDiff !== 0) return scoreDiff;
+
+    if (targetDurationSec > 0 && a.trackTimeMillis && b.trackTimeMillis) {
+      return (
+        Math.abs(a.trackTimeMillis / 1000 - targetDurationSec) -
+        Math.abs(b.trackTimeMillis / 1000 - targetDurationSec)
+      );
+    }
+    return 0;
   });
 
   return filtered;
 }
 
 /**
- * Query Paxsenix (lyrics.paxsenix.org) Apple Music TTML with strict title/artist filter.
+ * Query Paxsenix (lyrics.paxsenix.org/apple-music/lyrics) for top Apple Music tracks.
  */
 async function queryPaxsenixTracks(
   tracks: ItunesTrack[],
@@ -717,7 +843,7 @@ async function queryPaxsenixTracks(
   isManualQuery: boolean,
 ): Promise<OnlineTtmlCandidate[]> {
   const candidates: OnlineTtmlCandidate[] = [];
-  const topTracks = tracks.slice(0, 3);
+  const topTracks = tracks.slice(0, 5);
 
   const tasks = topTracks.map(async (t) => {
     if (scoreArtistMatch(t.artistName, cleanArtist) < 80) return;
@@ -728,11 +854,12 @@ async function queryPaxsenixTracks(
       typeof t.trackTimeMillis === 'number' && t.trackTimeMillis > 0
         ? Math.round(t.trackTimeMillis / 1000)
         : targetDurationSec;
-    const isExplicit = t.trackExplicitness === 'explicit' || t.explicit === true;
+    const isAppleExplicit = t.trackExplicitness === 'explicit' || t.explicit === true;
 
     const endpoints = [
       `${PAXSENIX_GET_URL}?id=${encodeURIComponent(trackId)}&ttml=true&v=2`,
       `${PAXSENIX_GET_URL}?id=${encodeURIComponent(trackId)}&ttml=true`,
+      `${PAXSENIX_GET_URL}?id=${encodeURIComponent(trackId)}`,
     ];
 
     if (isWebHttpHost() && !getCapacitorHttp()) {
@@ -750,7 +877,20 @@ async function queryPaxsenixTracks(
             const parsed = detectAndParseLyrics(ttml, durationSec);
             if (parsed.syncedLyrics && parsed.syncedLyrics.length > 0) {
               const hasWordSync = /<span\b[^>]*\bbegin\s*=/i.test(ttml);
-              const score = (hasWordSync ? 600 : 450) + (isExplicit ? 100 : 0);
+              const maskedCount = countMaskedProfanity(ttml);
+              const isCleanEdition =
+                t.trackExplicitness === 'cleaned' ||
+                /\b(?:clean|radio\s+edit|edited|censored)\b/i.test(
+                  `${t.trackName} ${t.collectionName || ''}`,
+                );
+              const isCensoredOrCleaned = maskedCount > 0 || isCleanEdition;
+              const isUncensoredExplicit = isAppleExplicit && !isCensoredOrCleaned;
+              const explicitAdjustment = isCensoredOrCleaned
+                ? -1000
+                : isUncensoredExplicit
+                  ? 500
+                  : 0;
+              const score = (hasWordSync ? 600 : 450) + explicitAdjustment;
               candidates.push({
                 id: `paxsenix:${trackId}`,
                 source: 'paxsenix',
@@ -761,11 +901,16 @@ async function queryPaxsenixTracks(
                 album: t.collectionName,
                 duration: durationSec > 0 ? durationSec : undefined,
                 durationDiffSec:
-                  targetDurationSec > 0
+                  targetDurationSec > 0 && durationSec > 0
                     ? Math.abs(durationSec - targetDurationSec)
                     : undefined,
                 matchType: isManualQuery ? 'query' : 'title+artist',
-                trackExplicitness: isExplicit ? 'explicit' : t.trackExplicitness,
+                isExplicit: isUncensoredExplicit,
+                trackExplicitness: isCensoredOrCleaned
+                  ? 'cleaned'
+                  : isUncensoredExplicit
+                    ? 'explicit'
+                    : t.trackExplicitness,
                 hasWordSync,
                 isSynced: true,
                 score,
@@ -796,7 +941,7 @@ async function queryBetterLyricsTracks(
   isManualQuery: boolean,
 ): Promise<OnlineTtmlCandidate[]> {
   const candidates: OnlineTtmlCandidate[] = [];
-  const topTracks = tracks.slice(0, 3);
+  const topTracks = tracks.slice(0, 5);
 
   const tasks = topTracks.map(async (t) => {
     if (scoreArtistMatch(t.artistName, cleanArtist) < 80) return;
@@ -806,7 +951,7 @@ async function queryBetterLyricsTracks(
       typeof t.trackTimeMillis === 'number' && t.trackTimeMillis > 0
         ? Math.round(t.trackTimeMillis / 1000)
         : targetDurationSec;
-    const isExplicit = t.trackExplicitness === 'explicit' || t.explicit === true;
+    const isAppleExplicit = t.trackExplicitness === 'explicit' || t.explicit === true;
 
     const qs = new URLSearchParams({
       s: t.trackName,
@@ -833,7 +978,20 @@ async function queryBetterLyricsTracks(
             const parsed = detectAndParseLyrics(ttml, durationSec);
             if (parsed.syncedLyrics && parsed.syncedLyrics.length > 0) {
               const hasWordSync = /<span\b[^>]*\bbegin\s*=/i.test(ttml);
-              const score = (hasWordSync ? 600 : 450) + (isExplicit ? 100 : 0);
+              const maskedCount = countMaskedProfanity(ttml);
+              const isCleanEdition =
+                t.trackExplicitness === 'cleaned' ||
+                /\b(?:clean|radio\s+edit|edited|censored)\b/i.test(
+                  `${t.trackName} ${t.collectionName || ''}`,
+                );
+              const isCensoredOrCleaned = maskedCount > 0 || isCleanEdition;
+              const isUncensoredExplicit = isAppleExplicit && !isCensoredOrCleaned;
+              const explicitAdjustment = isCensoredOrCleaned
+                ? -1000
+                : isUncensoredExplicit
+                  ? 500
+                  : 0;
+              const score = (hasWordSync ? 600 : 450) + explicitAdjustment;
               candidates.push({
                 id: `betterlyrics:${t.trackId}`,
                 source: 'betterlyrics',
@@ -848,7 +1006,12 @@ async function queryBetterLyricsTracks(
                     ? Math.abs(durationSec - targetDurationSec)
                     : undefined,
                 matchType: isManualQuery ? 'query' : 'title+artist',
-                trackExplicitness: isExplicit ? 'explicit' : t.trackExplicitness,
+                isExplicit: isUncensoredExplicit,
+                trackExplicitness: isUncensoredExplicit
+                  ? 'explicit'
+                  : isCensoredOrCleaned
+                    ? 'cleaned'
+                    : t.trackExplicitness,
                 hasWordSync,
                 isSynced: true,
                 score,
@@ -869,91 +1032,7 @@ async function queryBetterLyricsTracks(
 }
 
 /**
- * Query BetterLyrics Unison (unison.betterlyrics.org/lyrics/search)
- * for community-synced TTMLs for older album cuts.
- */
-async function queryUnisonTracks(
-  cleanTitle: string,
-  cleanArtist: string,
-  targetDurationSec: number,
-  customQuery?: string,
-): Promise<OnlineTtmlCandidate[]> {
-  const candidates: OnlineTtmlCandidate[] = [];
-
-  const searchParams = new URLSearchParams();
-  searchParams.set('song', cleanTitle);
-  searchParams.set('artist', cleanArtist);
-  searchParams.set('s', cleanTitle);
-  searchParams.set('a', cleanArtist);
-  searchParams.set('q', customQuery?.trim() || `${cleanTitle} ${cleanArtist}`);
-
-  const searchUrl = `${UNISON_SEARCH_URL}?${searchParams.toString()}`;
-
-  try {
-    const res = await fetchJsonResponse<{ success?: boolean; data?: UnisonSearchResultItem[] }>(
-      searchUrl,
-    );
-
-    if (res.ok && Array.isArray(res.data?.data)) {
-      const items = res.data.data;
-      const matchingItems = items.filter((item) => {
-        if (!item || typeof item.id !== 'number' || !item.song || !item.artist) return false;
-        if (scoreArtistMatch(item.artist, cleanArtist) < 80) return false;
-        if (scoreTitleMatch(item.song, cleanTitle) < 80) return false;
-        return true;
-      });
-
-      const topItems = matchingItems.slice(0, 2);
-      await Promise.allSettled(
-        topItems.map(async (item) => {
-          const lyricUrl = `${UNISON_GET_URL}/${item.id}`;
-          const lyricRes = await fetchJsonResponse<{
-            success?: boolean;
-            data?: { lyrics?: string; ttml?: string; format?: string; syncType?: string };
-          }>(lyricUrl);
-
-          if (lyricRes.ok) {
-            const ttml = extractTtmlXml(lyricRes.rawText, lyricRes.data);
-            if (ttml) {
-              const parsed = detectAndParseLyrics(ttml, item.duration || targetDurationSec);
-              if (parsed.syncedLyrics && parsed.syncedLyrics.length > 0) {
-                const hasWordSync =
-                  item.syncType === 'richsync' || /<span\b[^>]*\bbegin\s*=/i.test(ttml);
-                const score = hasWordSync ? 550 : 420;
-                candidates.push({
-                  id: `unison:${item.id}`,
-                  source: 'unison',
-                  platformId: String(item.id),
-                  rawLyricFile: `unison-${item.id}${hasWordSync ? '' : '-line'}.ttml`,
-                  title: item.song,
-                  artists: item.artist ? [item.artist] : [],
-                  album: item.album,
-                  duration: item.duration,
-                  durationDiffSec:
-                    targetDurationSec > 0 && item.duration
-                      ? Math.abs(item.duration - targetDurationSec)
-                      : undefined,
-                  matchType: customQuery?.trim() ? 'query' : 'title+artist',
-                  hasWordSync,
-                  isSynced: true,
-                  score,
-                  inlineTtml: ttml,
-                });
-              }
-            }
-          }
-        }),
-      );
-    }
-  } catch {
-    // Unison search failure ignored gracefully
-  }
-
-  return candidates;
-}
-
-/**
- * Query LRCLIB as a reliable backup synced/plain lyrics provider.
+ * Query LRCLIB as a backup synced/plain LRC lyrics provider (Tier 4).
  */
 async function queryLrclibBackup(
   cleanTitle: string,
@@ -984,15 +1063,22 @@ async function queryLrclibBackup(
 
     if (!ttmlFromWordSync && !syncedLrc && !plainText) return;
 
-    const hasWordSync = Boolean(ttmlFromWordSync);
-    const isSynced = Boolean(ttmlFromWordSync || syncedLrc);
-    const score = hasWordSync ? 350 : isSynced ? 300 : 100;
+    const payloadText = ttmlFromWordSync || syncedLrc || plainText || '';
+    const maskedCount = countMaskedProfanity(payloadText);
+    const isCleanTagged = /\b(?:clean|radio\s+edit|edited|censored)\b/i.test(
+      `${title} ${item.albumName || ''}`,
+    );
+    const isCensoredOrCleaned = maskedCount > 0 || isCleanTagged;
+
+    const isSynced = Boolean(syncedLrc || ttmlFromWordSync);
+    const baseScore = isSynced ? 250 : 100;
+    const score = baseScore + (isCensoredOrCleaned ? -1000 : 0);
 
     candidates.push({
       id: `lrclib:${item.id}`,
       source: 'lrclib',
       platformId: String(item.id),
-      rawLyricFile: `lrclib-${item.id}.${hasWordSync ? 'ttml' : isSynced ? 'lrc' : 'txt'}`,
+      rawLyricFile: `lrclib-${item.id}.${isSynced ? 'lrc' : 'txt'}`,
       title,
       artists: artist ? [artist] : [],
       album: item.albumName?.trim(),
@@ -1002,11 +1088,13 @@ async function queryLrclibBackup(
           ? Math.abs(Math.round(item.duration) - durationSec)
           : undefined,
       matchType: customQuery?.trim() ? 'query' : 'title+artist',
-      hasWordSync,
+      isExplicit: false,
+      trackExplicitness: isCensoredOrCleaned ? 'cleaned' : undefined,
+      hasWordSync: false,
       isSynced,
       score,
-      inlineTtml: ttmlFromWordSync ?? undefined,
-      inlineLrcOrPlain: ttmlFromWordSync ? undefined : syncedLrc || plainText,
+      inlineTtml: syncedLrc ? undefined : (ttmlFromWordSync ?? undefined),
+      inlineLrcOrPlain: syncedLrc || (ttmlFromWordSync ? undefined : plainText),
     });
   };
 
@@ -1062,30 +1150,74 @@ async function queryLrclibBackup(
 }
 
 /**
- * Calculates priority rank for sorting matches:
- * Explicit + Word-Synced TTML (#1) -> Word-Synced TTML (#2) -> Line-Synced TTML (#3) -> LRCLIB (#4) -> Plain
+ * Strict source priority tiers:
+ * Apple Music TTMLs (Paxsenix & BetterLyrics) are ALWAYS ranked strictly above LRCLIB.
+ * Within Apple Music TTMLs:
+ * Tier 1: Explicit Word-Synced TTML
+ * Tier 2: Uncensored Word-Synced TTML
+ * Tier 3: Uncensored Line-Synced TTML (Explicit first)
+ * Tier 4: Cleaned Apple Music TTML
+ * Within LRCLIB (always after all Paxsenix / BetterLyrics results):
+ * Tier 5: Uncensored Synced LRC -> Plain -> Cleaned
  */
 function getCandidateRankTier(candidate: OnlineTtmlCandidate): number {
-  const isExplicit = candidate.trackExplicitness === 'explicit';
-  const isTtmlSource =
-    candidate.source === 'betterlyrics' ||
-    candidate.source === 'paxsenix' ||
-    candidate.source === 'unison';
+  const isCleaned = candidate.trackExplicitness === 'cleaned';
+  const isExplicit =
+    candidate.isExplicit === true || candidate.trackExplicitness === 'explicit';
+  const isAppleTtmlSource =
+    candidate.source === 'paxsenix' || candidate.source === 'betterlyrics';
 
-  if (isTtmlSource && candidate.hasWordSync && isExplicit) return 5000;
-  if (isTtmlSource && candidate.hasWordSync) return 4000;
-  if (isTtmlSource && candidate.isSynced) return 3000;
-  if (candidate.source === 'lrclib' && candidate.hasWordSync) return 2000;
-  if (candidate.source === 'lrclib' && candidate.isSynced) return 1000;
-  return 0; // plain text
+  if (isAppleTtmlSource) {
+    if (isCleaned) {
+      return candidate.hasWordSync ? 2500 : candidate.isSynced ? 2200 : 2000;
+    }
+    // Strictly rank isExplicit === true above isExplicit === false for all Apple Music TTMLs
+    if (isExplicit && candidate.hasWordSync) return 7000;
+    if (isExplicit && candidate.isSynced) return 6000;
+    if (isExplicit) return 5500;
+    if (candidate.hasWordSync) return 5000;
+    if (candidate.isSynced) return 4000;
+    return 3000;
+  }
+
+  // LRCLIB is ALWAYS strictly below Paxsenix & BetterLyrics
+  if (candidate.source === 'lrclib') {
+    if (isCleaned) return candidate.isSynced ? 200 : 100;
+    return candidate.isSynced ? 1000 : 500;
+  }
+
+  return 0;
+}
+
+function compareCandidates(a: OnlineTtmlCandidate, b: OnlineTtmlCandidate): number {
+  // Always sort match.isExplicit === true strictly before match.isExplicit === false
+  const aExplicit = a.isExplicit === true || a.trackExplicitness === 'explicit' ? 1 : 0;
+  const bExplicit = b.isExplicit === true || b.trackExplicitness === 'explicit' ? 1 : 0;
+  if (bExplicit !== aExplicit) return bExplicit - aExplicit;
+
+  const tierA = getCandidateRankTier(a);
+  const tierB = getCandidateRankTier(b);
+  if (tierB !== tierA) return tierB - tierA;
+
+  if (b.score !== a.score) return b.score - a.score;
+
+  // Prefer Paxsenix then BetterLyrics on equal tier/score
+  const sourceOrder = (s: OnlineLyricSource): number =>
+    s === 'paxsenix' ? 2 : s === 'betterlyrics' ? 1 : 0;
+  const srcDiff = sourceOrder(b.source) - sourceOrder(a.source);
+  if (srcDiff !== 0) return srcDiff;
+
+  const diffA = a.durationDiffSec ?? 999;
+  const diffB = b.durationDiffSec ?? 999;
+  return diffA - diffB;
 }
 
 /**
  * Main online lyrics search pipeline:
- * 1. Resolve exact Apple Music metadata (iTunes Search API)
- * 2. Query Paxsenix, BetterLyrics, Unison, and LRCLIB in parallel
+ * 1. Resolve exact Apple Music metadata (iTunes Search API, explicit=Yes, explicit filtered first)
+ * 2. Query Paxsenix, BetterLyrics, and LRCLIB in parallel
  * 3. Filter strictly with scoreTitleMatch >= 80 & scoreArtistMatch >= 80
- * 4. Rank Explicit Word-Synced TTMLs #1
+ * 4. Return Paxsenix & BetterLyrics strictly before LRCLIB (Explicit Word TTML first)
  */
 export async function searchOnlineTtmlMatches(params: {
   title: string;
@@ -1115,6 +1247,8 @@ export async function searchOnlineTtmlMatches(params: {
   const cleanTitle = cleanTrackTitle(title);
   const cleanArtist = cleanArtistName(artist);
   const isManualQuery = Boolean(customQuery?.trim());
+  const allowInstrumental =
+    /\binstrumental\b/i.test(title) || /\binstrumental\b/i.test(customQuery || '');
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     const msg = 'Offline: unable to search online lyrics.';
@@ -1127,11 +1261,17 @@ export async function searchOnlineTtmlMatches(params: {
     };
   }
 
-  onStatus?.('Searching Paxsenix, BetterLyrics, Unison & LRCLIB...');
+  onStatus?.('Searching Paxsenix, BetterLyrics & LRCLIB...');
 
-  // Step 1: Resolve exact Apple Music metadata
+  // Step 1: Resolve Apple Music track IDs via iTunes Search + music.apple.com Explicit discovery
   const itunesTracks = await (async (): Promise<ItunesTrack[]> => {
-    const list = await resolveAppleMusicTracks(cleanTitle, cleanArtist, customQuery);
+    const list = await resolveAppleMusicTracks(
+      cleanTitle,
+      cleanArtist,
+      customQuery,
+      allowInstrumental,
+      durationSec,
+    );
     if (appleTrackId && /^\d+$/.test(appleTrackId)) {
       const numId = parseInt(appleTrackId, 10);
       if (!list.some((t) => t.trackId === numId)) {
@@ -1148,24 +1288,16 @@ export async function searchOnlineTtmlMatches(params: {
     return list;
   })();
 
-  // Step 2: Run all 4 sources in parallel
-  const [paxCandidates, blCandidates, unisonCandidates, lrclibCandidates] =
-    await Promise.all([
-      queryPaxsenixTracks(itunesTracks, durationSec, cleanTitle, cleanArtist, isManualQuery),
-      queryBetterLyricsTracks(itunesTracks, durationSec, cleanTitle, cleanArtist, isManualQuery),
-      queryUnisonTracks(cleanTitle, cleanArtist, durationSec, customQuery),
-      queryLrclibBackup(cleanTitle, cleanArtist, durationSec, customQuery),
-    ]);
-
-  const rawMatches: OnlineTtmlCandidate[] = [
-    ...paxCandidates,
-    ...blCandidates,
-    ...unisonCandidates,
-    ...lrclibCandidates,
-  ];
+  // Step 2: Run Paxsenix, BetterLyrics, and LRCLIB in parallel
+  const [paxCandidates, blCandidates, lrclibCandidates] = await Promise.all([
+    queryPaxsenixTracks(itunesTracks, durationSec, cleanTitle, cleanArtist, isManualQuery),
+    queryBetterLyricsTracks(itunesTracks, durationSec, cleanTitle, cleanArtist, isManualQuery),
+    queryLrclibBackup(cleanTitle, cleanArtist, durationSec, customQuery),
+  ]);
 
   // STRICT TITLE & ARTIST GATE: Discard any result whose title or artist doesn't match
-  const allMatches = rawMatches.filter((m) => {
+  const passesStrictGate = (m: OnlineTtmlCandidate): boolean => {
+    if (!allowInstrumental && isInstrumentalOrKaraokeTitle(m.title)) return false;
     const titleScore = scoreTitleMatch(m.title, cleanTitle);
     if (titleScore < 80) return false;
     const artistScore =
@@ -1174,36 +1306,37 @@ export async function searchOnlineTtmlMatches(params: {
         : 80;
     if (artistScore < 80) return false;
     return true;
-  });
+  };
 
-  // Rank matches in order:
-  // Explicit + Word-Synced TTML (#1) -> Word-Synced TTML (#2) -> Line-Synced TTML (#3) -> LRCLIB (#4)
-  allMatches.sort((a, b) => {
-    const tierA = getCandidateRankTier(a);
-    const tierB = getCandidateRankTier(b);
-    if (tierB !== tierA) return tierB - tierA;
+  const paxsenixMatches = paxCandidates.filter(passesStrictGate);
+  const betterLyricsMatches = blCandidates.filter(passesStrictGate);
+  const lrclibMatches = lrclibCandidates.filter(passesStrictGate);
 
-    if (b.score !== a.score) return b.score - a.score;
-    const diffA = a.durationDiffSec ?? 999;
-    const diffB = b.durationDiffSec ?? 999;
-    return diffA - diffB;
-  });
+  // Put Paxsenix & BetterLyrics strictly before LRCLIB, sorted with explicit + word-synced first
+  const appleMatches = [...paxsenixMatches, ...betterLyricsMatches].sort(compareCandidates);
+  const sortedLrclibMatches = [...lrclibMatches].sort(compareCandidates);
+  const allMatches: OnlineTtmlCandidate[] = [...appleMatches, ...sortedLrclibMatches];
 
   const paxCount = allMatches.filter((m) => m.source === 'paxsenix').length;
   const blCount = allMatches.filter((m) => m.source === 'betterlyrics').length;
-  const unisonCount = allMatches.filter((m) => m.source === 'unison').length;
   const lrclibCount = allMatches.filter((m) => m.source === 'lrclib').length;
 
-  const topSource = allMatches[0]?.source;
-  const topFormat = allMatches[0]?.hasWordSync
-    ? 'Word TTML'
-    : allMatches[0]?.isSynced
-      ? 'Synced'
-      : 'Plain';
+  const topCandidate = allMatches[0];
+  const topSource = topCandidate?.source;
+  const topFormat =
+    topCandidate?.source === 'lrclib'
+      ? topCandidate.isSynced
+        ? 'Line / LRC'
+        : 'Plain'
+      : topCandidate?.hasWordSync
+        ? 'Word TTML'
+        : topCandidate?.isSynced
+          ? 'Line TTML'
+          : 'Plain';
 
   const summary =
     allMatches.length > 0
-      ? `Paxsenix: ${paxCount} • BetterLyrics: ${blCount} • Unison: ${unisonCount} • LRCLIB: ${lrclibCount}${topSource ? ` (Top: ${topSource} - ${topFormat})` : ''}`
+      ? `Paxsenix: ${paxCount} • BetterLyrics: ${blCount} • LRCLIB: ${lrclibCount}${topSource ? ` (Top: ${topSource} - ${topFormat})` : ''}`
       : 'No lyrics found';
 
   onStatus?.(summary);
@@ -1282,13 +1415,9 @@ export async function fetchAndParseOnlineLyrics(params: {
         ? 'Apple Music TTML (Paxsenix)'
         : candidate.source === 'betterlyrics'
           ? 'Apple Music TTML (BetterLyrics)'
-          : candidate.source === 'unison'
-            ? 'Community TTML (Unison)'
-            : parsed.format === 'ttml'
-              ? 'LRCLIB word-synced lyrics'
-              : parsed.syncedLyrics?.length
-                ? 'LRCLIB synced lyrics'
-                : 'LRCLIB plain lyrics';
+          : parsed.syncedLyrics?.length
+            ? 'LRCLIB synced lyrics'
+            : 'LRCLIB plain lyrics';
 
     return {
       status: 'found',

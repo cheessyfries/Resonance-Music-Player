@@ -336,11 +336,11 @@ export function buildNormalizedLyricsKey(
   const d = Math.round(
     typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : 0,
   );
-  return `lyrics_all_v1:${t}_${a}_${d}`;
+  return `lyrics_final_v3:${t}_${a}_${d}`;
 }
 
 export async function wipeLegacyLyricsCache(): Promise<void> {
-  const WIPE_KEY = 'lyrics_all_wiped_v1';
+  const WIPE_KEY = 'lyrics_final_wiped_v3';
   try {
     if (typeof localStorage !== 'undefined' && localStorage.getItem(WIPE_KEY) === 'true') {
       return;

@@ -15,6 +15,10 @@ import {
   parseAudioFile,
 } from './utils/audioMetadata';
 import {
+  isNativeFolderPickerAvailable,
+  pickNativeFolderFiles,
+} from './utils/nativeFolderPicker';
+import {
   fetchAndParseOnlineLyrics,
   loadCachedOfflineTrackTtml,
   type OnlineTtmlCandidate,
@@ -450,6 +454,35 @@ export default function App() {
     setIsImporting(false);
     window.setTimeout(() => setImportStatus(null), 3500);
   }, []);
+
+  const handleImportFolderClick = useCallback(async () => {
+    if (isNativeFolderPickerAvailable()) {
+      setIsImporting(true);
+      try {
+        const result = await pickNativeFolderFiles((status) => setImportStatus(status));
+        if (result.cancelled) {
+          setIsImporting(false);
+          setImportStatus(null);
+          return;
+        }
+        if (result.files.length === 0) {
+          setIsImporting(false);
+          setImportStatus('No supported audio files found.');
+          window.setTimeout(() => setImportStatus(null), 3500);
+          return;
+        }
+        await handleImportFileList(result.files);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to read selected folder.';
+        setIsImporting(false);
+        setImportStatus(msg);
+        window.setTimeout(() => setImportStatus(null), 3500);
+      }
+      return;
+    }
+
+    folderInputRef.current?.click();
+  }, [handleImportFileList]);
 
   const handleToggleFavorite = useCallback((trackId: string) => {
     const existing = tracksRef.current.find((t) => t.id === trackId);
@@ -956,7 +989,7 @@ export default function App() {
                     setOptionsTarget({ track, queueIds, originAlbum })
                   }
                   onImportFilesClick={() => fileInputRef.current?.click()}
-                  onImportFolderClick={() => folderInputRef.current?.click()}
+                  onImportFolderClick={() => void handleImportFolderClick()}
                 />
               </motion.div>
             )}
