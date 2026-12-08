@@ -426,7 +426,6 @@ function parseTtmlDocument(ttmlText: string): Document {
     tts: 'http://www.w3.org/ns/ttml#styling',
     ttm: 'http://www.w3.org/ns/ttml#metadata',
     itunes: 'http://music.apple.com/lyric-ttml-internal',
-    amll: 'http://www.example.com/ns/amll',
   };
 
   const discoveredPrefixes = new Set<string>(Object.keys(knownNs));

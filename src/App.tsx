@@ -15,7 +15,7 @@ import {
   parseAudioFile,
 } from './utils/audioMetadata';
 import {
-  fetchAndParseAmllTtml,
+  fetchAndParseOnlineLyrics,
   loadCachedOfflineTrackTtml,
   type OnlineTtmlCandidate,
   searchOnlineTtmlMatches,
@@ -34,6 +34,7 @@ import {
   saveTrackToDevice,
   updatePersistentLyricsOffset,
   updateTrackRecord,
+  wipeLegacyLyricsCache,
 } from './utils/storage';
 
 async function collectDroppedFiles(items: DataTransferItemList): Promise<File[]> {
@@ -240,6 +241,7 @@ export default function App() {
 
     void (async () => {
       try {
+        await wipeLegacyLyricsCache();
         const stored = await getAllStoredTracks();
         if (!active) return;
 
@@ -634,7 +636,7 @@ export default function App() {
           : track.duration,
       );
 
-      const fetchRes = await fetchAndParseAmllTtml({
+      const fetchRes = await fetchAndParseOnlineLyrics({
         candidate,
         trackTitle: track.title,
         trackArtist: track.artist,
@@ -763,6 +765,7 @@ export default function App() {
         duration: exactDuration,
         customQuery,
         forceRefresh,
+        appleTrackId: track.appleTrackId,
         includeAlternatives: !isAuto,
         onStatus: (statusMessage) => {
           if (!isAuto) {

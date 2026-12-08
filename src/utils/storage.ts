@@ -336,7 +336,70 @@ export function buildNormalizedLyricsKey(
   const d = Math.round(
     typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : 0,
   );
-  return `${t}_${a}_${d}`;
+  return `lyrics_all_v1:${t}_${a}_${d}`;
+}
+
+export async function wipeLegacyLyricsCache(): Promise<void> {
+  const WIPE_KEY = 'lyrics_all_wiped_v1';
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(WIPE_KEY) === 'true') {
+      return;
+    }
+
+    const db = await openDatabase();
+    await new Promise<void>((resolve) => {
+      try {
+        const stores = [ONLINE_CACHE_STORE];
+        if (db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          stores.push(LYRICS_CACHE_STORE);
+        }
+        const tx = db.transaction(stores, 'readwrite');
+        if (db.objectStoreNames.contains(LYRICS_CACHE_STORE)) {
+          tx.objectStore(LYRICS_CACHE_STORE).clear();
+        }
+        tx.objectStore(ONLINE_CACHE_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+
+    // Also clear previously saved online lyrics on tracks in TRACKS_STORE so wrong matches are gone
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction([TRACKS_STORE], 'readwrite');
+        const store = tx.objectStore(TRACKS_STORE);
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const tracks = req.result as StoredTrackRecord[];
+          if (Array.isArray(tracks)) {
+            for (const t of tracks) {
+              if (t.lyricsSource === 'ttml' || t.lyricsSource === 'lrc' || (t.lyricsRaw && !t.lyricsSource)) {
+                t.lyricsRaw = undefined;
+                t.syncedLyrics = undefined;
+                t.lyricsSource = undefined;
+                store.put(t);
+              }
+            }
+          }
+          resolve();
+        };
+        req.onerror = () => resolve();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WIPE_KEY, 'true');
+    }
+  } catch (err) {
+    console.warn('[Storage] wipeLegacyLyricsCache error:', err);
+  }
 }
 
 async function readFromObjectStore<T>(storeName: string, key: string): Promise<T | undefined> {

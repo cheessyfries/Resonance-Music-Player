@@ -38,6 +38,7 @@ export interface Track {
   syncedLyrics?: LyricLine[];
   lyricsSource?: 'embedded' | 'lrc' | 'ttml' | 'manual';
   lyricsOffsetMs?: number;
+  appleTrackId?: string;
   isFavorite: boolean;
   addedAt: number;
   lastPlayedAt?: number;

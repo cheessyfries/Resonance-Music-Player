@@ -952,15 +952,19 @@ export function LyricsView({
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/70">
                               {candidate.source === 'betterlyrics'
                                 ? 'BetterLyrics'
-                                : candidate.source === 'paxsenix'
-                                  ? 'Paxsenix'
-                                  : 'LRCLIB'}
+                                : candidate.source === 'unison'
+                                  ? 'Unison'
+                                  : candidate.source === 'paxsenix'
+                                    ? 'Paxsenix'
+                                    : 'LRCLIB'}
                             </span>
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/60">
                               {candidate.hasWordSync
                                 ? 'TTML / Word'
                                 : candidate.isSynced
-                                  ? 'Line / LRC'
+                                  ? candidate.source === 'lrclib'
+                                    ? 'Line / LRC'
+                                    : 'TTML / Line'
                                   : 'Text'}
                             </span>
                             <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/50">
@@ -1108,15 +1112,19 @@ export function LyricsView({
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/70">
                                   {candidate.source === 'betterlyrics'
                                     ? 'BetterLyrics'
-                                    : candidate.source === 'paxsenix'
-                                      ? 'Paxsenix'
-                                      : 'LRCLIB'}
+                                    : candidate.source === 'unison'
+                                      ? 'Unison'
+                                      : candidate.source === 'paxsenix'
+                                        ? 'Paxsenix'
+                                        : 'LRCLIB'}
                                 </span>
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/60">
                                   {candidate.hasWordSync
                                     ? 'TTML / Word'
                                     : candidate.isSynced
-                                      ? 'Line / LRC'
+                                      ? candidate.source === 'lrclib'
+                                        ? 'Line / LRC'
+                                        : 'TTML / Line'
                                       : 'Text'}
                                 </span>
                                 <span className="rounded-md border border-white/15 px-2 py-0.5 text-[10px] font-mono text-white/50">
